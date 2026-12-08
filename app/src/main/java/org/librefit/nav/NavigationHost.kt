@@ -139,6 +139,13 @@ fun NavigationHost(
                         startInLibrary = true
                     )
                 }
+                composable<Route.MainScreenHome> {
+                    MainScreen(
+                        navController = navController,
+                        animatedVisibilityScope = this,
+                        startInLibrary = false
+                    )
+                }
                 composable<Route.GzclpScreen> {
                     GzclpScreen(navController = navController)
                 }

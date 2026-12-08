@@ -515,13 +515,28 @@ class GzclpRepository @Inject constructor(
         if (owner?.status == "COMPLETED") dao.upsertSession(owner.copy(historicalCorrection = true))
     }
 
-    suspend fun skipPendingWarmups(exerciseId: Long) = skipPendingSets(exerciseId, warmup = true)
+    suspend fun skipPendingWarmups(exerciseId: Long) = skipPendingSets(
+        exerciseId, warmup = true, eventKind = "WARMUP_SKIPPED",
+        reason = "User skipped pending warm-up prescriptions")
 
-    suspend fun skipPendingWorkingSets(exerciseId: Long) = skipPendingSets(exerciseId, warmup = false)
+    suspend fun skipPendingWorkingSets(exerciseId: Long) = skipPendingSets(
+        exerciseId, warmup = false, eventKind = "WORK_SET_SKIPPED",
+        reason = "User skipped pending working sets")
 
-    private suspend fun skipPendingSets(exerciseId: Long, warmup: Boolean) = database.withTransaction {
-        val exercise = activeExercise(exerciseId)
-        exercise.sets.filter { it.warmup == warmup && !it.completed }.forEach { dao.deleteSet(it.id) }
+    private suspend fun skipPendingSets(
+        exerciseId: Long,
+        warmup: Boolean,
+        eventKind: String,
+        reason: String
+    ) = database.withTransaction {
+        val (session, exercise) = sessionExercise(exerciseId)
+        require(session.status == "ACTIVE")
+        exercise.sets.filter { it.warmup == warmup && !it.completed }.forEach { set ->
+            val before = ledger.snapshot("gzclp_sets", set.id.toString())
+            dao.deleteSet(set.id)
+            if (before != null) ledger.record(eventKind, "gzclp_sets", set.id.toString(),
+                session.id, before, reason)
+        }
     }
 
     suspend fun generateWarmups(exerciseId: Long, replacePending: Boolean = false) = database.withTransaction {

@@ -29,13 +29,17 @@ class GzclpWarmupPersistenceTest {
         unit: WeightUnit = WeightUnit.KG,
         recommendedGrams: Long = 60_000,
         incrementGrams: Long = 5_000,
+        barGrams: Long = if (unit == WeightUnit.KG) 20_000 else GzclpWeights.toGrams(45.0, WeightUnit.LB),
+        plateInventory: String = if (unit == WeightUnit.KG) "20000:2,15000:2,10000:2,5000:2,2500:2,1250:2"
+            else listOf(45.0, 35.0, 25.0, 10.0, 5.0, 2.5)
+                .joinToString(",") { "${GzclpWeights.toGrams(it, WeightUnit.LB)}:2" },
         block: suspend (PersistenceFixture) -> Unit
     ) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         val repository = GzclpRepository(db, db.getGzclpDao())
         repository.configure(
-            GzclpProgramEntity(unit = unit.name),
+            GzclpProgramEntity(unit = unit.name, barGrams = barGrams, plateInventory = plateInventory),
             listOf(GzclpTemplateExerciseEntity("a1-squat", 0, 0, "squat", "Squat", "T1", "squat:T1")),
             listOf(GzclpProgressEntity(
                 "squat:T1", "squat", "T1",
@@ -178,9 +182,26 @@ class GzclpWarmupPersistenceTest {
                 val current = fixture.exercise().sets.first { it.id == set.id }
                 repo.saveSet(current.copy(actualGrams = GzclpWeights.toGrams(pounds, lb)))
                 val recovered = fixture.exercise().sets.first { it.id == set.id }
+                assertEquals(GzclpWeights.toGrams(pounds, lb), recovered.actualGrams)
                 assertEquals(pounds, GzclpWeights.fromGrams(recovered.actualGrams, lb), 0.0)
             }
         }
+    }
+
+    @Test fun poundWarmupsAreRoundedAndPersistedWithTheConfiguredInventory() = withFixture(
+        unit = WeightUnit.LB,
+        recommendedGrams = GzclpWeights.toGrams(165.0, WeightUnit.LB),
+        incrementGrams = GzclpWeights.toGrams(5.0, WeightUnit.LB)
+    ) { fixture ->
+        val lb = WeightUnit.LB
+        fixture.repository.generateWarmups(fixture.exerciseId)
+
+        val warmups = fixture.exercise().sets.filter { it.warmup }.sortedBy { it.position }
+        val pounds = warmups.map { GzclpWeights.fromGrams(it.actualGrams, lb) }
+        assertTrue(warmups.isNotEmpty())
+        assertEquals(65.0, pounds[1], 0.0)
+        assertTrue(pounds.all { it % 5.0 == 0.0 })
+        assertTrue(warmups.all { it.actualGrams == it.targetGrams })
     }
 
     @Test fun skippingPendingWarmupsLeavesWorkingSetsAndCompletedWarmups() = withFixture { fixture ->
@@ -193,7 +214,8 @@ class GzclpWarmupPersistenceTest {
         val workingIds = before.sets.filterNot { it.warmup }.map { it.id }
         repo.skipPendingWarmups(exerciseId)
         val resumed = fixture.exercise().sets
-        assertEquals(listOf(logged), resumed.filter { it.warmup })
+        assertEquals(listOf(logged), resumed.filter { it.warmup }
+            .map { it.copy(completedAtMillis = null, lastEditedAtMillis = null) })
         assertEquals(workingIds, resumed.filterNot { it.warmup }.map { it.id })
         assertTrue(resumed.filterNot { it.warmup }.all { !it.completed })
     }

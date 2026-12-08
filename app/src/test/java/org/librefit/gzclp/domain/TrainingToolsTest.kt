@@ -54,6 +54,30 @@ class TrainingToolsTest {
         assertTrue(steps.all { GzclpWeights.fromGrams(it.grams, lb) % 5.0 == 0.0 })
     }
 
+    @Test fun poundWarmupMidpointRoundsUpToTheNextFivePounds() {
+        val lb = WeightUnit.LB
+        val bar = GzclpWeights.toGrams(45.0, lb)
+        val inventory = listOf(45.0, 35.0, 25.0, 10.0, 5.0, 2.5)
+            .map { Plate(GzclpWeights.toGrams(it, lb), 2) }
+        val steps = WarmupGenerator.generate(GzclpWeights.toGrams(168.75, lb), bar,
+            inventory, template = listOf(40 to 5), unit = lb)
+
+        assertEquals(70.0, GzclpWeights.fromGrams(steps.last().grams, lb), 0.0)
+    }
+
+    @Test fun poundWarmupUsesClosestAttainableWeightWithCustomPlates() {
+        val lb = WeightUnit.LB
+        val steps = WarmupGenerator.generate(
+            GzclpWeights.toGrams(165.0, lb),
+            GzclpWeights.toGrams(45.0, lb),
+            listOf(Plate(GzclpWeights.toGrams(8.0, lb), 2)),
+            template = listOf(40 to 5),
+            unit = lb,
+        )
+
+        assertEquals(listOf(45.0, 61.0), steps.map { GzclpWeights.fromGrams(it.grams, lb) })
+    }
+
     @Test fun performedVolumeUsesOnlyValidCompletedWorkingSets() {
         val lb = WeightUnit.LB
         val sets = listOf(

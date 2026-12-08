@@ -256,9 +256,15 @@ private fun SharedTransitionScope.HomeScreenContent(
                         icon = painterResource(R.drawable.ic_play_arrow),
                         elevated = false
                     ) {
-                        if (gzclpProgram != null && gzclpActive == null)
-                            startGzclp { navController.navigate(Route.GzclpScreen) { launchSingleTop = true } }
-                        else navController.navigate(Route.GzclpScreen) { launchSingleTop = true }
+                        when {
+                            gzclpActive != null -> {
+                                if (!navController.popBackStack())
+                                    navController.navigate(Route.GzclpScreen) { launchSingleTop = true }
+                            }
+                            gzclpProgram != null ->
+                                startGzclp { navController.navigate(Route.GzclpScreen) { launchSingleTop = true } }
+                            else -> navController.navigate(Route.GzclpScreen) { launchSingleTop = true }
+                        }
                     }
                 }
             }

@@ -56,6 +56,9 @@ sealed interface Route {
     data object MainScreen : Route
 
     @Serializable
+    data object MainScreenHome : Route
+
+    @Serializable
     data object GzclpScreen : Route
 
     @Serializable

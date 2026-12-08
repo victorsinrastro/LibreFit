@@ -100,7 +100,7 @@ fun GzclpScreen(navController: NavHostController, viewModel: GzclpViewModel = hi
                 title = { Text(if (program == null) "Setup" else if (active != null) "Workout" else "GZCLP") },
                 navigationIcon = {
                     if (active != null) TextButton(onClick = {
-                        navController.navigate(org.librefit.nav.Route.MainScreen) { launchSingleTop = true }
+                        navController.navigate(org.librefit.nav.Route.MainScreenHome) { launchSingleTop = true }
                     }) { Text("Home") }
                 },
                 actions = {

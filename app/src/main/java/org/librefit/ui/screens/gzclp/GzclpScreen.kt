@@ -792,7 +792,7 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
                 Text("Other exercises", style = MaterialTheme.typography.titleMedium)
                 sorted.filter { it.exercise.id != ex.id }.forEach { other ->
                     val done = other.sets.count { it.completed && !it.warmup }
-                    val total = other.sets.count { !it.warmup }
+                    val total = maxOf(other.exercise.targetSets, other.sets.count { !it.warmup })
                     TextButton(onClick = { chosenId = other.exercise.id }, modifier = Modifier.fillMaxWidth()) {
                         Text("${other.exercise.tier} · ${other.exercise.exerciseName}  $done/$total", modifier = Modifier.fillMaxWidth())
                     }

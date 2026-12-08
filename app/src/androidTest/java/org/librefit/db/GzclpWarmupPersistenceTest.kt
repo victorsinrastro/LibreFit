@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -190,12 +191,23 @@ class GzclpWarmupPersistenceTest {
         val before = fixture.exercise()
         val logged = before.sets.first { it.warmup }.copy(completed = true)
         repo.saveSet(logged)
+        val pendingWarmups = fixture.exercise().sets.filter { it.warmup && !it.completed }.map { it.id }.toSet()
         val workingIds = before.sets.filterNot { it.warmup }.map { it.id }
         repo.skipPendingWarmups(exerciseId)
         val resumed = fixture.exercise().sets
-        assertEquals(listOf(logged), resumed.filter { it.warmup })
+        assertEquals(listOf(logged), resumed.filter { it.warmup }
+            .map { it.copy(completedAtMillis = null, lastEditedAtMillis = null) })
         assertEquals(workingIds, resumed.filterNot { it.warmup }.map { it.id })
         assertTrue(resumed.filterNot { it.warmup }.all { !it.completed })
+
+        val skipEvents = fixture.db.getTrainingDataDao().eventsForSession(fixture.sessionId)
+            .filter { it.kind == "WARMUP_SKIPPED" }
+        assertEquals(pendingWarmups, skipEvents.map { it.subjectId.toLong() }.toSet())
+        assertTrue(skipEvents.all { event ->
+            val beforeJson = event.beforeJson?.let(::JSONObject) ?: return@all false
+            beforeJson.optInt("warmup") == 1 && beforeJson.optInt("completed") == 0 &&
+                event.afterJson == null && event.reason == "User skipped pending warm-up prescriptions"
+        })
     }
 
     @Test fun explicitRegenerationKeepsCompletedWarmupsAndWorkingSets() = withFixture { fixture ->

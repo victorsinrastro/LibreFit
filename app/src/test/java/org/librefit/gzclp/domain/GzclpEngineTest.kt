@@ -107,6 +107,18 @@ class GzclpEngineTest {
         assertEquals(45_500, GzclpWeights.roundToIncrement(pounds, 500))
     }
 
+    @Test fun poundConversionSnapsOnlyWithinHalfPoundTolerance() {
+        assertEquals(100.0, GzclpWeights.fromGrams(45_361, WeightUnit.LB), 0.0)
+        val justOutsideTolerance = 45_362L
+        assertEquals(justOutsideTolerance / 453.59237,
+            GzclpWeights.fromGrams(justOutsideTolerance, WeightUnit.LB), 0.0)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun zeroRoundingIncrementIsRejected() {
+        GzclpWeights.roundToIncrement(45_000, 0)
+    }
+
     @Test fun poundLoadsSurviveRepeatedWholeGramConversions() {
         listOf(90.0, 67.5).forEach { pounds ->
             var storedGrams = GzclpWeights.toGrams(pounds, WeightUnit.LB)

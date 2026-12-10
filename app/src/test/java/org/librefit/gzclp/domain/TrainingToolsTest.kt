@@ -34,6 +34,26 @@ class TrainingToolsTest {
         assertTrue(updated.perSide != original.perSide)
     }
 
+    @Test fun edited85LbWarmupUsesCurrentTargetAndReportsPlateInventoryDifference() {
+        val lb = WeightUnit.LB
+        val bar = GzclpWeights.toGrams(45.0, lb)
+        val target = GzclpWeights.toGrams(85.0, lb)
+        val tenPoundPlate = GzclpWeights.toGrams(10.0, lb)
+        val exact = PlateCalculator.calculate(target, bar, listOf(Plate(tenPoundPlate, 4)))
+
+        assertEquals(85.0, GzclpWeights.fromGrams(exact.actualGrams, lb), 0.01)
+        assertEquals(0.0, GzclpWeights.fromGrams(exact.differenceGrams, lb), 0.01)
+        assertEquals(listOf(Plate(tenPoundPlate, 2)), exact.perSide)
+
+        val limited = PlateCalculator.calculate(target, bar, listOf(
+            Plate(tenPoundPlate, 2),
+            Plate(GzclpWeights.toGrams(5.0, lb), 2),
+            Plate(GzclpWeights.toGrams(2.5, lb), 2),
+        ))
+        assertEquals(80.0, GzclpWeights.fromGrams(limited.actualGrams, lb), 0.01)
+        assertEquals(-5.0, GzclpWeights.fromGrams(limited.differenceGrams, lb), 0.01)
+    }
+
     @Test fun warmupsStayBelowWorkingWeightAndAboveBar() {
         val inventory = listOf(Plate(20_000, 2), Plate(10_000, 2), Plate(5_000, 2), Plate(2_500, 2))
         val steps = WarmupGenerator.generate(60_000, 20_000, inventory)

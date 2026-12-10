@@ -431,7 +431,7 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
     var selectedMeasurementId by rememberSaveable { mutableStateOf("") }
     var measurementValue by rememberSaveable { mutableStateOf("") }
     var plateTarget by remember { mutableLongStateOf(-1L) }
-    var focusedLoad by remember(nextSet?.id) { mutableStateOf<Long?>(null) }
+    var focusedLoad by remember(nextSet?.id) { mutableStateOf(nextSet?.actualGrams) }
     var showWarmupReview by remember { mutableStateOf(false) }
     var showFinishReview by remember { mutableStateOf(false) }
     var showAbandon by remember { mutableStateOf(false) }
@@ -749,7 +749,8 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { tool = "warmup" }) { Text("Warm up", maxLines = 1) }
                     if (nextSet != null && ExerciseAlternatives.equipmentFor(ex.exerciseId) == "Barbell")
-                        TextButton(onClick = { plateTarget = focusedLoad ?: nextSet.actualGrams }) { Text("Plates", maxLines = 1) }
+                        TextButton(onClick = { focusedLoad?.let { plateTarget = it } },
+                            enabled = focusedLoad != null) { Text("Plates", maxLines = 1) }
                     TextButton(onClick = { tool = "notes" }) { Text("Notes", maxLines = 1) }
                     TextButton(onClick = { tool = "options" }) { Text("More", maxLines = 1) }
                 }
@@ -831,7 +832,7 @@ private fun CompactCompletedSet(label: String, set: GzclpSetEntity, unit: Weight
 }
 
 @Composable
-private fun FocusedSetRow(set: GzclpSetEntity, label: String, unit: WeightUnit,
+internal fun FocusedSetRow(set: GzclpSetEntity, label: String, unit: WeightUnit,
     onSave: (GzclpSetEntity) -> Unit, onWeightChanged: (Long?) -> Unit,
     onComplete: () -> Unit) {
     var edit by remember(set.id) { mutableStateOf(set.amrap) }
@@ -855,7 +856,9 @@ private fun FocusedSetRow(set: GzclpSetEntity, label: String, unit: WeightUnit,
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(weight, {
                     weight = it
-                    onWeightChanged(it.toDoubleOrNull()?.let { load -> GzclpWeights.toGrams(load, unit) })
+                    val grams = it.toDoubleOrNull()?.let { load -> GzclpWeights.toGrams(load, unit) }
+                    onWeightChanged(grams)
+                    if (set.warmup && grams != null) onSave(set.copy(actualGrams = grams))
                 }, label = { Text(unit.name.lowercase()) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true, modifier = Modifier.weight(1f))

@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 package org.librefit.db
 
+import android.net.Uri
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.zip.ZipFile
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -14,6 +17,9 @@ import org.librefit.db.entity.GzclpProgramEntity
 import org.librefit.db.entity.GzclpProgressEntity
 import org.librefit.db.entity.GzclpTemplateExerciseEntity
 import org.librefit.db.repository.GzclpRepository
+import org.librefit.gzclp.data.TrainingAnalysisExport
+import org.librefit.gzclp.domain.CompletedSet
+import org.librefit.gzclp.domain.PerformedVolume
 import org.librefit.gzclp.domain.GzclpWeights
 import org.librefit.gzclp.domain.WeightUnit
 
@@ -94,6 +100,7 @@ class GzclpWarmupPersistenceTest {
     @Test fun threeOfFiveThenSkipTwoPreservesT2AndProgression() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val archive = File(context.cacheDir, "gzclp-skip-${System.nanoTime()}.zip")
         try {
             val repo = GzclpRepository(db, db.getGzclpDao())
             repo.configure(GzclpProgramEntity(),
@@ -107,17 +114,72 @@ class GzclpWarmupPersistenceTest {
             val initial = repo.getSession(sessionId)!!.exercises
             val squat = initial.first { it.exercise.exerciseId == "squat" }
             val bench = initial.first { it.exercise.exerciseId == "bench" }
+            val skippedSetIds = squat.sets.filter { !it.warmup && !it.completed }
+                .drop(3).map { it.id }.toSet()
+            assertEquals(2, skippedSetIds.size)
+            assertEquals(5, squat.exercise.targetSets)
             squat.sets.filterNot { it.warmup }.take(3).forEach { repo.saveSet(it.copy(completed = true, actualReps = 3)) }
+            val completedBeforeSkip = repo.getSession(sessionId)!!.exercises
+                .first { it.exercise.id == squat.exercise.id }.sets.filter { !it.warmup && it.completed }
+            assertEquals(3, completedBeforeSkip.size)
+            assertTrue(completedBeforeSkip.all { it.actualReps == 3 && it.actualGrams == 60_000L })
             repo.skipPendingWorkingSets(squat.exercise.id)
-            val resumed = repo.getSession(sessionId)!!.exercises
-            assertEquals(3, resumed.first { it.exercise.id == squat.exercise.id }.sets.count { !it.warmup && it.completed })
-            assertEquals(0, resumed.first { it.exercise.id == squat.exercise.id }.sets.count { !it.warmup && !it.completed })
+            val reopenedRepo = GzclpRepository(db, db.getGzclpDao())
+            assertEquals(sessionId, reopenedRepo.startSession(0))
+            val resumedSession = reopenedRepo.getSession(sessionId)!!
+            val resumed = resumedSession.exercises
+            val resumedSquat = resumed.first { it.exercise.id == squat.exercise.id }
+            assertEquals("ACTIVE", resumedSession.session.status)
+            assertEquals(5, resumedSquat.exercise.targetSets)
+            assertEquals(completedBeforeSkip,
+                resumedSquat.sets.filter { !it.warmup && it.completed })
+            assertEquals(0, resumedSquat.sets.count { !it.warmup && !it.completed })
+            assertEquals(completedBeforeSkip.map { it.id }.toSet(),
+                resumedSquat.sets.filter { !it.warmup }.map { it.id }.toSet())
             assertEquals(bench.sets.map { it.id }, resumed.first { it.exercise.id == bench.exercise.id }.sets.map { it.id })
-            repo.finishSession(sessionId)
-            val finished = repo.getSession(sessionId)!!.exercises.first { it.exercise.id == squat.exercise.id }
+
+            val events = db.getTrainingDataDao().eventsForSession(sessionId)
+            val skippedEvents = events.filter { it.kind == "WORK_SET_SKIPPED" }
+            assertEquals(skippedSetIds, skippedEvents.map { it.subjectId.toLong() }.toSet())
+            assertTrue(skippedEvents.all { event ->
+                val before = event.beforeJson?.let(::JSONObject) ?: return@all false
+                before.optInt("warmup") == 0 && before.optInt("completed") == 0 &&
+                    event.afterJson == null && event.reason == "User skipped pending working sets"
+            })
+            assertTrue(events.none { event ->
+                event.subjectId.toLongOrNull()?.let { it in skippedSetIds } == true &&
+                    event.kind == "SET_COMPLETED"
+            })
+
+            assertTrue(reopenedRepo.finishSession(sessionId))
+            val finished = reopenedRepo.getSession(sessionId)!!.exercises.first { it.exercise.id == squat.exercise.id }
             assertTrue(finished.exercise.progressionReason.contains("Partial exercise"))
             assertEquals(60_000, db.getGzclpDao().progress("squat:T1")!!.recommendedGrams)
-        } finally { db.close() }
+            assertEquals("FIRST", db.getGzclpDao().progress("squat:T1")!!.stage)
+            assertEquals(3, finished.sets.count { !it.warmup && it.completed })
+            assertEquals(540.0, PerformedVolume.inUnit(finished.sets.map {
+                CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed)
+            }, WeightUnit.KG), 0.0)
+            TrainingAnalysisExport(context, db).export(Uri.fromFile(archive))
+            ZipFile(archive).use { zip ->
+                val exportedSets = zip.getInputStream(zip.getEntry("raw/gzclp_sets.jsonl"))
+                    .bufferedReader().readLines().map(::JSONObject)
+                    .filter { it.getLong("sessionExerciseId") == squat.exercise.id }
+                assertEquals(completedBeforeSkip.map { it.id }.toSet(),
+                    exportedSets.map { it.getLong("id") }.toSet())
+                assertTrue(exportedSets.all {
+                    it.getInt("completed") == 1 && it.getInt("warmup") == 0
+                })
+                val exportedSkips = zip.getInputStream(zip.getEntry("raw/training_events.jsonl"))
+                    .bufferedReader().readLines().map(::JSONObject)
+                    .filter { it.getString("kind") == "WORK_SET_SKIPPED" }
+                assertEquals(skippedSetIds,
+                    exportedSkips.map { it.getString("subjectId").toLong() }.toSet())
+                val metrics = zip.getInputStream(zip.getEntry("derived/session_metrics.csv"))
+                    .bufferedReader().readText()
+                assertTrue(metrics.contains("\"$sessionId\",\"3\",\"540000\""))
+            }
+        } finally { db.close(); archive.delete() }
     }
 
     @Test fun activeSessionResumesWithoutDuplicationOrCompletion() = runBlocking {

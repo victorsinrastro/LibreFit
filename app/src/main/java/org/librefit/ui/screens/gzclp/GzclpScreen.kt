@@ -43,7 +43,6 @@ import org.librefit.db.entity.*
 import org.librefit.gzclp.domain.*
 import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private val dayNames = listOf("A1", "B1", "A2", "B2")
@@ -192,13 +191,12 @@ fun GzclpScreen(navController: NavHostController, viewModel: GzclpViewModel = hi
 }
 
 private fun displayWeight(grams: Long, unit: WeightUnit): String =
-    String.format(Locale.US, "%.3f", GzclpWeights.fromGrams(grams, unit))
-        .trimEnd('0').trimEnd('.')
+    GzclpSummaryFormat.weight(grams, unit)
 
 private fun displayVolume(sets: List<GzclpSetEntity>, unit: WeightUnit): String =
-    String.format(Locale.US, "%.3f", PerformedVolume.inUnit(sets.map {
+    GzclpSummaryFormat.volume(sets.map {
         CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed)
-    }, unit)).trimEnd('0').trimEnd('.')
+    }, unit)
 
 private fun weightUnit(program: GzclpProgramEntity): WeightUnit =
     runCatching { WeightUnit.valueOf(program.unit) }.getOrDefault(WeightUnit.KG)
@@ -943,7 +941,7 @@ private fun SetRow(set: GzclpSetEntity, index: Int, unit: WeightUnit,
 }
 
 @Composable
-private fun SessionSummary(details: GzclpSessionWithDetails, program: GzclpProgramEntity,
+internal fun SessionSummary(details: GzclpSessionWithDetails, program: GzclpProgramEntity,
     history: List<GzclpSessionWithDetails>,
     onBack: () -> Unit, onSaveSet: (GzclpSetEntity) -> Unit,
     onReviewProgress: () -> Unit) {

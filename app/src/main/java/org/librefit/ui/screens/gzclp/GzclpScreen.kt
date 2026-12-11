@@ -378,6 +378,33 @@ private fun ActiveWorkout(details: GzclpSessionWithDetails, program: GzclpProgra
         measurementDefinitions, sessionMeasurements, onRecordMeasurement, onDeleteMeasurement)
 }
 
+internal fun finishReviewMessage(allResolved: Boolean, exceptional: List<String>): String = buildString {
+    if (!allResolved) {
+        append(
+            "Unfinished attempted exercises may move to a lower rep scheme. " +
+                "Skip an exercise if it was not attempted.\n\n",
+        )
+    }
+    if (exceptional.isNotEmpty()) append(exceptional.joinToString("\n\n"))
+}
+
+@Composable
+internal fun FinishWorkoutReviewDialog(
+    allResolved: Boolean,
+    exceptional: List<String>,
+    onDismiss: () -> Unit,
+    onFinish: () -> Unit,
+    onKeepLogging: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (allResolved) "Review progression" else "Finish with sets remaining?") },
+        text = { Text(finishReviewMessage(allResolved, exceptional)) },
+        confirmButton = { TextButton(onClick = onFinish) { Text("Finish workout") } },
+        dismissButton = { TextButton(onClick = onKeepLogging) { Text("Keep logging") } },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgramEntity,
@@ -459,14 +486,13 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
     fun requestFinish() {
         if (allResolved && exceptional.isEmpty()) onFinish() else showFinishReview = true
     }
-    if (showFinishReview) AlertDialog(onDismissRequest = { showFinishReview = false },
-        title = { Text(if (allResolved) "Review progression" else "Finish with sets remaining?") },
-        text = { Text(buildString {
-            if (!allResolved) append("Unfinished attempted exercises may move to a lower rep scheme. Skip an exercise if it was not attempted.\n\n")
-            if (exceptional.isNotEmpty()) append(exceptional.joinToString("\n\n"))
-        }) },
-        confirmButton = { TextButton(onClick = { showFinishReview = false; onFinish() }) { Text("Finish workout") } },
-        dismissButton = { TextButton(onClick = { showFinishReview = false }) { Text("Keep logging") } })
+    if (showFinishReview) FinishWorkoutReviewDialog(
+        allResolved = allResolved,
+        exceptional = exceptional,
+        onDismiss = { showFinishReview = false },
+        onFinish = { showFinishReview = false; onFinish() },
+        onKeepLogging = { showFinishReview = false },
+    )
     if (showAbandon) AlertDialog(onDismissRequest = { showAbandon = false },
         title = { Text("Discard workout?") },
         text = { Text("This workout will not change your progression.") },

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.Canvas
@@ -56,6 +57,7 @@ fun GzclpScreen(navController: NavHostController, viewModel: GzclpViewModel = hi
     val active by viewModel.active.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val detailedHistory by viewModel.detailedHistory.collectAsStateWithLifecycle()
+    val openingSession by viewModel.openingSession.collectAsStateWithLifecycle()
     val measurementDefinitions by viewModel.measurementDefinitions.collectAsStateWithLifecycle()
     val sessionMeasurements by viewModel.sessionMeasurements.collectAsStateWithLifecycle()
     val selected by viewModel.selectedSession.collectAsStateWithLifecycle()
@@ -68,6 +70,8 @@ fun GzclpScreen(navController: NavHostController, viewModel: GzclpViewModel = hi
     val onboardingDraft by viewModel.onboardingDraft.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf("Today") }
     var showAppMenu by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = openingSession, onBack = viewModel::closeSession)
 
     replayPreview?.let { preview ->
         AlertDialog(onDismissRequest = viewModel::cancelHistoricalCorrection,
@@ -171,7 +175,7 @@ fun GzclpScreen(navController: NavHostController, viewModel: GzclpViewModel = hi
                     }
                     when (tab) {
                         "Today" -> Today(program!!, templates, progress, history.count { it.status == "COMPLETED" }, busy, viewModel::start)
-                        "History" -> History(history, viewModel::openSession)
+                        "History" -> History(history, viewModel::openSession, enabled = !openingSession)
                         "Progress" -> Progress(detailedHistory, progress, program!!, viewModel::openSession) { tab = "Today" }
                         else -> ProgramSettings(program!!, templates, progress, measurementDefinitions,
                             viewModel::updateProgram, viewModel::updateProgress,
@@ -971,6 +975,8 @@ internal fun SessionSummary(details: GzclpSessionWithDetails, program: GzclpProg
     history: List<GzclpSessionWithDetails>,
     onBack: () -> Unit, onSaveSet: (GzclpSetEntity) -> Unit,
     onReviewProgress: () -> Unit) {
+    BackHandler(onBack = onBack)
+
     val unit = weightUnit(program)
     val sets = details.exercises.flatMap { it.sets }.filter { it.completed && !it.warmup }
     val elapsedMillis = details.session.activeElapsedMillis ?: ((details.session.finishedAt ?: System.currentTimeMillis()) -
@@ -1054,12 +1060,15 @@ internal fun SessionSummary(details: GzclpSessionWithDetails, program: GzclpProg
 }
 
 @Composable
-private fun History(sessions: List<GzclpSessionEntity>, onOpen: (Long) -> Unit) {
+internal fun History(sessions: List<GzclpSessionEntity>, onOpen: (Long) -> Unit, enabled: Boolean = true) {
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Workout history", style = MaterialTheme.typography.headlineMedium) }
         if (sessions.isEmpty()) item { Text("Your finished workouts will appear here.") }
         items(sessions.sortedByDescending { it.startedAt }, key = { it.id }) { session ->
-            ElevatedCard(onClick = { onOpen(session.id) }, modifier = Modifier.fillMaxWidth()) {
+            ElevatedCard(onClick = { onOpen(session.id) }, enabled = enabled,
+                modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = "Open ${dayNames[session.workoutIndex]} workout history"
+            }) {
                 Column(Modifier.padding(16.dp)) {
                     Text("${dayNames[session.workoutIndex]} · ${DateFormat.getDateInstance().format(Date(session.startedAt))}",
                         style = MaterialTheme.typography.titleMedium)

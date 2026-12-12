@@ -45,7 +45,7 @@ import org.librefit.db.entity.Workout
         GzclpSessionEntity::class, GzclpSessionExerciseEntity::class, GzclpSetEntity::class,
         TrainingEventEntity::class, TrainingMeasurementDefinitionEntity::class,
         TrainingMeasurementEntity::class, TrainingBlockEntity::class, TrainingPlanEntity::class],
-    version = 10,
+    version = 11,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -84,6 +84,14 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_training_plans_status ON training_plans(status)")
                 db.execSQL("INSERT INTO training_blocks (id,programId,startedAtMillis,endedAtMillis,firstWorkoutIndex,rotationJson,initialProgramJson,provenance) SELECT 'legacy-block-1',id,createdAt,NULL,nextWorkoutIndex,'[0,1,2,3]',NULL,'LEGACY' FROM gzclp_program")
                 db.execSQL("INSERT INTO training_plans (id,blockId,workoutIndex,createdAtMillis,startedAtMillis,completedAtMillis,sessionId,status,templateSnapshotJson,progressionSnapshotJson,provenance) SELECT 'legacy-plan-1','legacy-block-1',p.nextWorkoutIndex,NULL,s.startedAt,NULL,s.id,CASE WHEN s.id IS NULL THEN 'READY' ELSE 'STARTED' END,NULL,NULL,'LEGACY' FROM gzclp_program p LEFT JOIN gzclp_sessions s ON s.id=(SELECT id FROM gzclp_sessions WHERE status='ACTIVE' ORDER BY startedAt DESC LIMIT 1)")
+            }
+        }
+
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE gzclp_progress ADD COLUMN targetSetsOverride INTEGER")
+                db.execSQL("ALTER TABLE gzclp_progress ADD COLUMN targetRepsOverride INTEGER")
+                db.execSQL("ALTER TABLE gzclp_session_exercises ADD COLUMN schemeCustomized INTEGER NOT NULL DEFAULT 0")
             }
         }
 

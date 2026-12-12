@@ -81,8 +81,10 @@ fun GzclpScreen(navController: NavHostController, viewModel: GzclpViewModel = hi
                 else if (preview.changes.isEmpty()) Text("The correction does not change today's recommendations.")
                 else preview.changes.forEach { change ->
                     val tier = Tier.valueOf(change.tier)
-                    val oldScheme = GzclpEngine.prescription(tier, Stage.valueOf(change.oldStage)).label
-                    val newScheme = GzclpEngine.prescription(tier, Stage.valueOf(change.newStage)).label
+                    val oldScheme = GzclpEngine.prescription(tier, Stage.valueOf(change.oldStage),
+                        change.oldTargetSets, change.oldTargetReps).label
+                    val newScheme = GzclpEngine.prescription(tier, Stage.valueOf(change.newStage),
+                        change.newTargetSets, change.newTargetReps).label
                     Text("${change.exerciseName} · ${change.tier}: ${displayWeight(change.oldGrams, weightUnit(program!!))} → ${displayWeight(change.newGrams, weightUnit(program!!))} ${program!!.unit.lowercase()} · $oldScheme → $newScheme. ${change.reason}")
                 }
             } },
@@ -155,6 +157,7 @@ fun GzclpScreen(navController: NavHostController, viewModel: GzclpViewModel = hi
                 active != null -> ActiveWorkout(active!!, program!!, templates, progress, detailedHistory, busy,
                     measurementDefinitions, sessionMeasurements,
                     viewModel::saveSet, viewModel::saveExercise, viewModel::saveSession,
+                    viewModel::adjustActiveLiftToFiveByThree,
                     viewModel::pauseSessionTimer, viewModel::resumeSessionTimer,
                     viewModel::resolveSessionTimer,
                     viewModel::addWarmup, viewModel::generateWarmups, viewModel::replacePendingWarmups,
@@ -199,7 +202,7 @@ private fun displayWeight(grams: Long, unit: WeightUnit): String =
 
 private fun displayVolume(sets: List<GzclpSetEntity>, unit: WeightUnit): String =
     GzclpSummaryFormat.volume(sets.map {
-        CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed)
+        CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed, it.position)
     }, unit)
 
 private fun weightUnit(program: GzclpProgramEntity): WeightUnit =
@@ -315,7 +318,9 @@ private fun Today(program: GzclpProgramEntity, templates: List<GzclpTemplateExer
             Text("${dayNames[day]} next", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             if (primary != null) {
                 Text("${primary.exerciseName} · ${primary.tier}", style = MaterialTheme.typography.titleLarge)
-                Text("${displayWeight(primaryProgress?.recommendedGrams ?: 0, unit)} ${program.unit.lowercase()} · ${GzclpEngine.prescription(primaryTier, primaryStage).label}",
+                Text("${displayWeight(primaryProgress?.recommendedGrams ?: 0, unit)} ${program.unit.lowercase()} · ${GzclpEngine.prescription(
+                    primaryTier, primaryStage, primaryProgress?.targetSetsOverride,
+                    primaryProgress?.targetRepsOverride).label}",
                     style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(12.dp))
@@ -328,7 +333,8 @@ private fun Today(program: GzclpProgramEntity, templates: List<GzclpTemplateExer
             val lift = progress.find { it.progressionKey == template.progressionKey }
             val tier = runCatching { Tier.valueOf(template.tier) }.getOrDefault(Tier.T3)
             val stage = runCatching { Stage.valueOf(lift?.stage ?: "FIRST") }.getOrDefault(Stage.FIRST)
-            val prescription = GzclpEngine.prescription(tier, stage)
+            val prescription = GzclpEngine.prescription(tier, stage,
+                lift?.targetSetsOverride, lift?.targetRepsOverride)
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(template.tier, modifier = Modifier.width(42.dp), style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary)
@@ -357,6 +363,7 @@ private fun ActiveWorkout(details: GzclpSessionWithDetails, program: GzclpProgra
     onSaveSet: (GzclpSetEntity) -> Unit,
     onSaveExercise: (GzclpSessionExerciseEntity) -> Unit,
     onSaveSession: (GzclpSessionEntity) -> Unit,
+    onAdjustScheme: (Long) -> Unit,
     onPauseTimer: () -> Unit, onResumeTimer: () -> Unit,
     onResolveTimer: (Long) -> Unit,
     onAddWarmup: (GzclpSessionExerciseEntity) -> Unit,
@@ -374,7 +381,7 @@ private fun ActiveWorkout(details: GzclpSessionWithDetails, program: GzclpProgra
     onRecordMeasurement: (TrainingMeasurementDefinitionEntity, Long, String) -> Unit,
     onDeleteMeasurement: (String) -> Unit) {
     FocusedWorkout(details, program, templates, progress, history, busy, onSaveSet,
-        onSaveExercise, onSaveSession, onPauseTimer, onResumeTimer, onResolveTimer,
+        onSaveExercise, onSaveSession, onAdjustScheme, onPauseTimer, onResumeTimer, onResolveTimer,
         onAddWarmup, onGenerateWarmups,
         onReplacePendingWarmups, onSkipPendingWarmups, onSkipPendingWorkingSets,
         onAddWorkingSet, onDeleteSet, onMoveSet,
@@ -417,6 +424,7 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
     onSaveSet: (GzclpSetEntity) -> Unit,
     onSaveExercise: (GzclpSessionExerciseEntity) -> Unit,
     onSaveSession: (GzclpSessionEntity) -> Unit,
+    onAdjustScheme: (Long) -> Unit,
     onPauseTimer: () -> Unit, onResumeTimer: () -> Unit,
     onResolveTimer: (Long) -> Unit,
     onAddWarmup: (GzclpSessionExerciseEntity) -> Unit,
@@ -464,6 +472,7 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
     var showWarmupReview by remember { mutableStateOf(false) }
     var showFinishReview by remember { mutableStateOf(false) }
     var showAbandon by remember { mutableStateOf(false) }
+    var showSchemeConfirm by remember { mutableStateOf(false) }
     var substitution by remember(ex.id) { mutableStateOf("") }
     var substitutionLoad by remember(ex.id) { mutableStateOf("") }
     var substitutionConfirm by remember { mutableStateOf("") }
@@ -482,8 +491,10 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
         val decision = GzclpEngine.evaluate(
             LiftProgress(lift.exercise.exerciseId, Tier.valueOf(lift.exercise.tier),
                 Stage.valueOf(lift.exercise.stage), lift.exercise.recommendedGrams,
-                state.incrementGrams, state.cycleStartGrams, state.pendingReset),
-            lift.sets.map { CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed) })
+                state.incrementGrams, state.cycleStartGrams, state.pendingReset,
+                targetSetsOverride = if (lift.exercise.schemeCustomized) lift.exercise.targetSets else null,
+                targetRepsOverride = if (lift.exercise.schemeCustomized) lift.exercise.targetReps else null),
+            lift.sets.map { CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed, it.position) })
         if (decision.status == DecisionStatus.ADVANCE_STAGE || decision.status == DecisionStatus.RESET_REQUIRED)
             "${lift.exercise.exerciseName}: ${decision.reason}" else null
     }
@@ -502,6 +513,14 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
         text = { Text("This workout will not change your progression.") },
         confirmButton = { TextButton(onClick = { showAbandon = false; onAbandon() }) { Text("Discard") } },
         dismissButton = { TextButton(onClick = { showAbandon = false }) { Text("Keep workout") } })
+    if (showSchemeConfirm) AlertDialog(onDismissRequest = { showSchemeConfirm = false },
+        title = { Text("Use 5×3+ for this lift?") },
+        text = { Text("This changes today's target and every future session for ${ex.exerciseName}. Completed sets keep their actual reps and weight; uncompleted working sets beyond the first five are removed. Completing five sets with at least 3 reps increases the load. Missing the target repeats 5×3+ at the same load. Changing the scheme itself does not count as success or failure.") },
+        confirmButton = { TextButton(onClick = {
+            showSchemeConfirm = false
+            onAdjustScheme(ex.id)
+        }) { Text("Use 5×3+") } },
+        dismissButton = { TextButton(onClick = { showSchemeConfirm = false }) { Text("Cancel") } })
     if (showWarmupReview) AlertDialog(onDismissRequest = { showWarmupReview = false },
         title = { Text("Replace pending warm-ups?") },
         text = { Text("${warmups.count { !it.completed }} pending warm-ups, including your edits, will be replaced. Completed warm-ups stay recorded.") },
@@ -653,6 +672,14 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
                 else -> {
                     TextButton(onClick = { tool = "measure" }) { Text("Workout check-in") }
                     TextButton(onClick = { tool = "substitute" }) { Text("Substitute exercise") }
+                    if (ex.tier == "T1" && ex.stage == "SECOND" &&
+                        ex.targetSets == 6 && ex.targetReps == 2 &&
+                        !ex.schemeCustomized && !ex.skipped &&
+                        !ex.progressionKey.startsWith("session:")) {
+                        TextButton(onClick = { tool = ""; showSchemeConfirm = true }) {
+                            Text("Use 5×3+ for this and future sessions")
+                        }
+                    }
                     TextButton(onClick = { onAddWorkingSet(ex); tool = "" }) { Text("Add working set") }
                     TextButton(onClick = { onSaveExercise(ex.copy(skipped = !ex.skipped)); tool = "" }) {
                         Text(if (ex.skipped) "Restore exercise" else "Skip exercise")
@@ -863,8 +890,8 @@ private fun CompactCompletedSet(label: String, set: GzclpSetEntity, unit: Weight
 internal fun FocusedSetRow(set: GzclpSetEntity, label: String, unit: WeightUnit,
     onSave: (GzclpSetEntity) -> Unit, onWeightChanged: (Long?) -> Unit,
     onComplete: () -> Unit) {
-    var edit by remember(set.id) { mutableStateOf(set.amrap) }
-    var reps by remember(set.id) { mutableStateOf(set.actualReps.toString()) }
+    var edit by remember(set.id, set.amrap) { mutableStateOf(set.amrap) }
+    var reps by remember(set.id, set.targetReps) { mutableStateOf(set.actualReps.toString()) }
     var weight by remember(set.id) { mutableStateOf(displayWeight(set.actualGrams, unit)) }
     LaunchedEffect(set.actualGrams) { weight = displayWeight(set.actualGrams, unit) }
     var rir by remember(set.id) { mutableStateOf(set.rir) }
@@ -923,7 +950,9 @@ internal fun FocusedSetRow(set: GzclpSetEntity, label: String, unit: WeightUnit,
 private fun SetRow(set: GzclpSetEntity, index: Int, unit: WeightUnit,
     onSave: (GzclpSetEntity) -> Unit, onRemove: (() -> Unit)? = null,
     onComplete: () -> Unit) {
-    var reps by remember(set.id) { mutableStateOf((if (set.completed) set.actualReps else set.targetReps).toString()) }
+    var reps by remember(set.id, set.targetReps) {
+        mutableStateOf((if (set.completed) set.actualReps else set.targetReps).toString())
+    }
     var weight by remember(set.id) { mutableStateOf(displayWeight(set.actualGrams, unit)) }
     var showRir by remember(set.id) { mutableStateOf(set.rir != null) }
     var rir by remember(set.id) { mutableStateOf(set.rir) }
@@ -1021,7 +1050,9 @@ internal fun SessionSummary(details: GzclpSessionWithDetails, program: GzclpProg
                             Text("Next load needs review", style = MaterialTheme.typography.titleMedium)
                         } else {
                             Text("Next: ${item.exercise.nextStage?.let { Stage.valueOf(it) }?.let {
-                                GzclpEngine.prescription(Tier.valueOf(item.exercise.tier), it).label
+                                GzclpEngine.prescription(Tier.valueOf(item.exercise.tier), it,
+                                    if (item.exercise.schemeCustomized) item.exercise.targetSets else null,
+                                    if (item.exercise.schemeCustomized) item.exercise.targetReps else null).label
                             } ?: "—"} at ${displayWeight(item.exercise.nextRecommendedGrams ?: item.exercise.recommendedGrams, unit)} ${program.unit.lowercase()}",
                                 style = MaterialTheme.typography.titleMedium)
                         }

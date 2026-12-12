@@ -158,7 +158,7 @@ class GzclpWarmupPersistenceTest {
             assertEquals("FIRST", db.getGzclpDao().progress("squat:T1")!!.stage)
             assertEquals(3, finished.sets.count { !it.warmup && it.completed })
             assertEquals(540.0, PerformedVolume.inUnit(finished.sets.map {
-                CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed)
+                CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed, it.position)
             }, WeightUnit.KG), 0.0)
             TrainingAnalysisExport(context, db).export(Uri.fromFile(archive))
             ZipFile(archive).use { zip ->

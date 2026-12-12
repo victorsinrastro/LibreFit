@@ -25,6 +25,42 @@ class GzclpEngineTest {
         assertEquals(85_000, restarted.recommendedGrams)
     }
 
+    @Test fun customT1SchemeUsesActualTargetWithoutChangingStageOnAMiss() {
+        val second = progress(Tier.T1, Stage.SECOND)
+        val adjusted = second.copy(targetSetsOverride = 5, targetRepsOverride = 3)
+
+        val success = GzclpEngine.evaluate(adjusted, sets(5, 3))
+        assertEquals(DecisionStatus.INCREASE, success.status)
+        assertEquals(62_500, success.next.recommendedGrams)
+        assertEquals(Stage.SECOND, success.next.stage)
+        assertEquals(5, success.next.targetSetsOverride)
+        assertEquals(3, success.next.targetRepsOverride)
+
+        val miss = GzclpEngine.evaluate(adjusted, sets(5, 2))
+        assertEquals(DecisionStatus.MAINTAIN, miss.status)
+        assertEquals(adjusted, miss.next)
+        assertTrue(miss.reason.contains("repeat 5×3+"))
+
+        val partial = GzclpEngine.evaluate(adjusted, sets(4, 3))
+        assertEquals(DecisionStatus.SKIPPED, partial.status)
+        assertEquals(adjusted, partial.next)
+    }
+
+    @Test fun customSchemeDoesNotCountACompletedSetOutsideItsTargetPositions() {
+        val adjusted = progress(Tier.T1, Stage.SECOND).copy(
+            targetSetsOverride = 5, targetRepsOverride = 3)
+        val sets = (0..3).map { CompletedSet(3, 61_000, position = it) } + listOf(
+            CompletedSet(0, 61_000, isComplete = false, position = 4),
+            CompletedSet(3, 61_000, position = 5)
+        )
+
+        val decision = GzclpEngine.evaluate(adjusted, sets)
+
+        assertEquals(DecisionStatus.MAINTAIN, decision.status)
+        assertEquals(61_000L, decision.actualWorkingGrams)
+        assertEquals(adjusted, decision.next)
+    }
+
     @Test fun t2IsIndependentAndResetsWithConfirmedLoad() {
         val t1 = progress(Tier.T1)
         val t2 = progress(Tier.T2)

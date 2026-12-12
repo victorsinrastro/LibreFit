@@ -308,6 +308,10 @@ class GzclpViewModel @Inject constructor(
 
     fun saveExercise(exercise: GzclpSessionExerciseEntity) =
         runSessionEdit("Exercise change could not be saved.") { repository.saveExercise(exercise) }
+    fun adjustActiveLiftToFiveByThree(exerciseId: Long) = runSessionEdit(
+        "The 5×3 scheme could not be saved.",
+        onSuccess = { clearError() }
+    ) { repository.adjustActiveLiftToFiveByThree(exerciseId) }
     fun substituteSession(exerciseId: Long, replacementId: String, replacementName: String,
         workingGrams: Long) = runSessionEdit("Exercise could not be substituted.") {
             repository.substituteSessionExercise(exerciseId, replacementId, replacementName, workingGrams)

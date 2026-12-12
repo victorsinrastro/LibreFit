@@ -42,10 +42,17 @@ data class LiftProgress(
     val incrementGrams: Long,
     val cycleStartGrams: Long = recommendedGrams,
     val pendingReset: Boolean = false,
+    val targetSetsOverride: Int? = null,
+    val targetRepsOverride: Int? = null,
 ) {
     init {
         require(recommendedGrams >= 0 && incrementGrams > 0 && cycleStartGrams >= 0)
+        require((targetSetsOverride == null) == (targetRepsOverride == null))
+        require(targetSetsOverride == null || targetSetsOverride in 1..20)
+        require(targetRepsOverride == null || targetRepsOverride in 1..30)
     }
+
+    val hasCustomPrescription: Boolean get() = targetSetsOverride != null
 }
 
 data class CompletedSet(
@@ -53,6 +60,7 @@ data class CompletedSet(
     val weightGrams: Long,
     val isWarmup: Boolean = false,
     val isComplete: Boolean = true,
+    val position: Int? = null,
 ) {
     init { require(reps >= 0 && weightGrams >= 0) }
 }
@@ -71,39 +79,53 @@ private fun skippedDecision(
 ) = ProgressionDecision(DecisionStatus.SKIPPED, progress, reason, actualWorkingGrams)
 
 object GzclpEngine {
-    fun prescription(tier: Tier, stage: Stage = Stage.FIRST): Prescription = when (tier) {
-        Tier.T1 -> when (stage) {
-            Stage.FIRST -> Prescription(5, 3, true)
-            Stage.SECOND -> Prescription(6, 2, true)
-            Stage.THIRD -> Prescription(10, 1, true)
+    fun prescription(tier: Tier, stage: Stage = Stage.FIRST,
+        targetSetsOverride: Int? = null, targetRepsOverride: Int? = null): Prescription {
+        require((targetSetsOverride == null) == (targetRepsOverride == null))
+        if (targetSetsOverride != null && targetRepsOverride != null) {
+            require(targetSetsOverride in 1..20 && targetRepsOverride in 1..30)
+            return Prescription(targetSetsOverride, targetRepsOverride, tier != Tier.T2)
         }
-        Tier.T2 -> when (stage) {
-            Stage.FIRST -> Prescription(3, 10, false)
-            Stage.SECOND -> Prescription(3, 8, false)
-            Stage.THIRD -> Prescription(3, 6, false)
+        return when (tier) {
+            Tier.T1 -> when (stage) {
+                Stage.FIRST -> Prescription(5, 3, true)
+                Stage.SECOND -> Prescription(6, 2, true)
+                Stage.THIRD -> Prescription(10, 1, true)
+            }
+            Tier.T2 -> when (stage) {
+                Stage.FIRST -> Prescription(3, 10, false)
+                Stage.SECOND -> Prescription(3, 8, false)
+                Stage.THIRD -> Prescription(3, 6, false)
+            }
+            Tier.T3 -> Prescription(3, 15, true)
         }
-        Tier.T3 -> Prescription(3, 15, true)
     }
+
+    fun prescription(progress: LiftProgress): Prescription = prescription(progress.tier, progress.stage,
+        progress.targetSetsOverride, progress.targetRepsOverride)
 
     /** Evaluate once for a finished session. Callers must transactionally guard session completion. */
     fun evaluate(progress: LiftProgress, sets: List<CompletedSet>): ProgressionDecision {
         val working = sets.filter { !it.isWarmup && it.isComplete }
-        val target = prescription(progress.tier, progress.stage)
+        val target = prescription(progress)
+        val targetWorking = if (progress.hasCustomPrescription && working.all { it.position != null })
+            working.filter { it.position in 0 until target.sets }.sortedBy { it.position }
+        else working
         if (progress.pendingReset) return ProgressionDecision(
             DecisionStatus.RESET_REQUIRED, progress, "Record a new five-rep max to restart this lift."
         )
-        if (working.isEmpty()) return skippedDecision(progress, "Exercise skipped.")
+        if (targetWorking.isEmpty()) return skippedDecision(progress, "Exercise skipped.")
         // A zero-weight entry used to move past an unfinished set is not a training load.
-        val actualLoad = working.lastOrNull { it.weightGrams > 0 }?.weightGrams
+        val actualLoad = targetWorking.lastOrNull { it.weightGrams > 0 }?.weightGrams
             ?: return skippedDecision(progress,
                 "No valid working weight was recorded; progression was not changed.")
         if (sets.count { !it.isWarmup } < target.sets) return skippedDecision(
             progress,
             "Partial exercise: remaining working sets were skipped; progression unchanged.",
             actualLoad)
-        val success = working.size >= target.sets &&
-            working.take(target.sets).all { it.reps >= target.reps }
-        if (progress.tier == Tier.T3) {
+        val success = targetWorking.size >= target.sets &&
+            targetWorking.take(target.sets).all { it.reps >= target.reps }
+        if (progress.tier == Tier.T3 && !progress.hasCustomPrescription) {
             val firstSetsComplete = working.size >= target.sets &&
                 working.take(target.sets - 1).all { it.reps >= target.reps }
             val amrap = working.getOrNull(target.sets - 1)?.reps ?: 0
@@ -117,6 +139,9 @@ object GzclpEngine {
         if (success) return ProgressionDecision(DecisionStatus.INCREASE,
             progress.copy(recommendedGrams = actualLoad + progress.incrementGrams),
             "All prescribed working sets and reps were completed.", actualLoad)
+        if (progress.hasCustomPrescription) return ProgressionDecision(DecisionStatus.MAINTAIN,
+            progress,
+            "Adjusted target missed; repeat ${target.label} at the same weight.", actualLoad)
         if (progress.stage != Stage.THIRD) {
             val nextStage = if (progress.stage == Stage.FIRST) Stage.SECOND else Stage.THIRD
             return ProgressionDecision(DecisionStatus.ADVANCE_STAGE,

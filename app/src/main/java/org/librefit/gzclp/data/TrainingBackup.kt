@@ -27,7 +27,7 @@ class TrainingBackup @Inject constructor(
     suspend fun export(uri: Uri) {
         val document = database.withTransaction {
             val body = JSONObject().put("format", "librefit-training-backup")
-                .put("version", 2).put("roomVersion", 10)
+                .put("version", 2).put("roomVersion", 11)
             val data = JSONObject()
             tables.forEach { table ->
                 val rows = JSONArray()
@@ -139,7 +139,7 @@ class TrainingBackup @Inject constructor(
             "Unsupported backup format"
         }
         val roomVersion = root.optInt("roomVersion")
-        require(roomVersion in 7..10 && (version != 2 || roomVersion in 9..10)) {
+        require(roomVersion in 7..11 && (version != 2 || roomVersion in 9..11)) {
             "This backup uses an incompatible database version"
         }
         val data = root.getJSONObject("tables")
@@ -157,6 +157,19 @@ class TrainingBackup @Inject constructor(
                 require(row.keys().asSequence().all { it in allowed }) { "Unknown $table column" }
                 val idKey = if (table == "gzclp_progress") "progressionKey" else if (table == "gzclp_template_exercises") "id" else "id"
                 if (row.has(idKey)) require(identities.add(row.get(idKey).toString())) { "Duplicate $table record" }
+                if (table == "gzclp_progress") {
+                    val sets = row.opt("targetSetsOverride")
+                    val reps = row.opt("targetRepsOverride")
+                    val hasSets = sets != null && sets != JSONObject.NULL
+                    val hasReps = reps != null && reps != JSONObject.NULL
+                    require(hasSets == hasReps) { "Incomplete custom prescription" }
+                    if (hasSets && hasReps) {
+                        require(sets is Number && reps is Number &&
+                            sets.toInt() in 1..20 && reps.toInt() in 1..30) {
+                            "Invalid custom prescription"
+                        }
+                    }
+                }
                 row.keys().forEach { field ->
                     if (field.endsWith("Grams") && !row.isNull(field))
                         require(row.opt(field) is Number && row.getLong(field) >= 0) { "Invalid $table.$field" }

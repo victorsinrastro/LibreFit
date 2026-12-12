@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -88,6 +90,9 @@ class GzclpViewModel @Inject constructor(
         sessions.filter { it.status == "COMPLETED" }.mapNotNull { repository.getSession(it.id) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val selectedSession = MutableStateFlow<GzclpSessionWithDetails?>(null)
+    val openingSession = MutableStateFlow(false)
+    private var openSessionJob: Job? = null
+    private var openSessionRequest = 0
     val busy = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
     val retryLabel = MutableStateFlow<String?>(null)
@@ -425,10 +430,27 @@ class GzclpViewModel @Inject constructor(
         sessionEditMutex.withLock { repository.abandonSession(id); restNotification.cancel(id) }
     }
 
-    fun openSession(id: Long) = viewModelScope.launch {
-        selectedSession.value = repository.getSession(id)
+    fun openSession(id: Long) {
+        val request = ++openSessionRequest
+        openSessionJob?.cancel()
+        openingSession.value = true
+        openSessionJob = viewModelScope.launch {
+            try {
+                val loaded = repository.getSession(id)
+                if (request == openSessionRequest && isActive) selectedSession.value = loaded
+            }
+            finally {
+                if (request == openSessionRequest) openingSession.value = false
+            }
+        }
     }
-    fun closeSession() { selectedSession.value = null }
+    fun closeSession() {
+        openSessionRequest++
+        openSessionJob?.cancel()
+        openSessionJob = null
+        openingSession.value = false
+        selectedSession.value = null
+    }
 
     fun previewHistoricalCorrection(id: Long): kotlinx.coroutines.Job = viewModelScope.launch {
         try { replayPreview.value = repository.previewHistoricalCorrection(id); clearError() }

@@ -2,6 +2,7 @@
 package org.librefit.db.entity
 
 import androidx.room.Embedded
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -49,7 +50,10 @@ data class GzclpProgressEntity(
     val cycleStartGrams: Long = recommendedGrams,
     val pendingReset: Boolean = false,
     val lastReason: String = "Starting weight",
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** Null means to use the standard tier/stage prescription. */
+    val targetSetsOverride: Int? = null,
+    val targetRepsOverride: Int? = null
 )
 
 @Entity(tableName = "gzclp_sessions", indices = [Index("status"), Index("startedAt")])
@@ -94,7 +98,9 @@ data class GzclpSessionExerciseEntity(
     /** Nullable for sessions created before migration 7→8; never infer missing replay inputs. */
     val baselineIncrementGrams: Long? = null,
     val baselineCycleStartGrams: Long? = null,
-    val baselinePendingReset: Boolean? = null
+    val baselinePendingReset: Boolean? = null,
+    /** Whether this workout used the lift's saved non-standard prescription. */
+    @ColumnInfo(defaultValue = "0") val schemeCustomized: Boolean = false
 )
 
 @Entity(tableName = "gzclp_sets", indices = [Index("sessionExerciseId", "position")])

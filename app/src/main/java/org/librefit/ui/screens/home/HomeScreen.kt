@@ -248,7 +248,8 @@ private fun SharedTransitionScope.HomeScreenContent(
                             val tier = runCatching { Tier.valueOf(exercise.tier) }.getOrDefault(Tier.T3)
                             val stage = runCatching { Stage.valueOf(lift?.stage ?: "FIRST") }.getOrDefault(Stage.FIRST)
                             val load = GzclpWeights.fromGrams(lift?.recommendedGrams ?: 0, unit)
-                            Text("${exercise.tier} · ${exercise.exerciseName} · ${GzclpEngine.prescription(tier, stage).label} · ${"%.1f".format(load)} ${gzclpProgram.unit.lowercase()}")
+                            Text("${exercise.tier} · ${exercise.exerciseName} · ${GzclpEngine.prescription(
+                                tier, stage, lift?.targetSetsOverride, lift?.targetRepsOverride).label} · ${"%.1f".format(load)} ${gzclpProgram.unit.lowercase()}")
                         }
                     }
                     LibreFitButton(

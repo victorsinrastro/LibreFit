@@ -209,7 +209,10 @@ Mass columns ending in `Grams` are integer grams. `loadMeaning` describes whethe
 total barbell, per dumbbell, machine display, cable stack or bodyweight; null means unknown.
 `targetGrams` is prescribed; `actualGrams`
 is entered performance. `recommendedGrams` is a program recommendation, not a performed set.
-T1 and T2 use independent `progressionKey` values. Warm-ups have `warmup=1` and do not
+T1 and T2 use independent `progressionKey` values. Nullable `targetSetsOverride` and
+`targetRepsOverride` on `gzclp_progress` preserve a user-selected scheme for future sessions;
+`gzclp_session_exercises.targetSets` and `targetReps` are the per-session target snapshot, with
+`schemeCustomized=1` identifying a saved custom scheme. Warm-ups have `warmup=1` and do not
 count toward GZCLP progression or the derived working volume. AMRAP sets have `amrap=1`.
 `completedAtMillis` is the device clock time when completion was first recorded; null means
 uncompleted or legacy time unknown. `createdAtMillis` and `lastEditedAtMillis` follow the same

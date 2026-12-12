@@ -35,13 +35,15 @@ class GzclpMigrationTest {
                 sqlite.execSQL("INSERT INTO gzclp_program VALUES (1,'LB',3,2,180,120,90,1,20412,'','',1000)")
                 sqlite.execSQL("INSERT INTO gzclp_sessions VALUES (41,0,'COMPLETED',1000,2000,'',0,0,1,0)")
                 sqlite.execSQL("INSERT INTO gzclp_session_exercises VALUES (42,41,'squat','squat:T1','squat','Squat','T1','FIRST',0,60000,5,3,'','',0,0,'',65000,'FIRST',5000,60000,0)")
+                sqlite.execSQL("INSERT INTO gzclp_progress VALUES ('squat:T1','squat','T1','SECOND',60000,2500,60000,0,'Test baseline',1000)")
                 sqlite.execSQL("INSERT INTO gzclp_sets VALUES (43,42,0,3,4,60000,60000,1,0,0,NULL)")
                 val setup = schema.getJSONArray("setupQueries")
                 for (i in 0 until setup.length()) sqlite.execSQL(setup.getString(i))
                 sqlite.version = 8
             }
             val migrated = Room.databaseBuilder(app, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10).build()
+                .addMigrations(AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10,
+                    AppDatabase.MIGRATION_10_11).build()
             try {
                 migrated.openHelper.writableDatabase.query("SELECT actualReps, completedAtMillis FROM gzclp_sets WHERE id=43")
                     .use { cursor ->
@@ -51,6 +53,10 @@ class GzclpMigrationTest {
                     }
                 migrated.openHelper.writableDatabase.query("SELECT workoutIndex FROM training_plans WHERE status='READY'")
                     .use { cursor -> assertTrue(cursor.moveToFirst()); assertEquals(2, cursor.getInt(0)) }
+                migrated.openHelper.writableDatabase.query("SELECT schemeCustomized FROM gzclp_session_exercises WHERE id=42")
+                    .use { cursor -> assertTrue(cursor.moveToFirst()); assertEquals(0, cursor.getInt(0)) }
+                migrated.openHelper.writableDatabase.query("SELECT targetSetsOverride, targetRepsOverride FROM gzclp_progress WHERE progressionKey='squat:T1'")
+                    .use { cursor -> assertTrue(cursor.moveToFirst()); assertTrue(cursor.isNull(0)); assertTrue(cursor.isNull(1)) }
             } finally { migrated.close() }
         } finally { app.deleteDatabase(name) }
     }
@@ -87,7 +93,8 @@ class GzclpMigrationTest {
             val migrated = Room.databaseBuilder(app, AppDatabase::class.java, name)
                 .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_5_6,
                     AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8,
-                    AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10)
+                    AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10,
+                    AppDatabase.MIGRATION_10_11)
                 .build()
             try {
                     migrated.openHelper.writableDatabase.query(

@@ -5,7 +5,9 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,7 +28,7 @@ class TrainingBackupTest {
             repo.configure(GzclpProgramEntity(),
                 listOf(GzclpTemplateExerciseEntity("a1-squat", 0, 0, "squat", "Squat", "T1", "squat:T1")),
                 listOf(GzclpProgressEntity("squat:T1", "squat", "T1", recommendedGrams = 60_000,
-                    incrementGrams = 5_000)))
+                    incrementGrams = 5_000, targetSetsOverride = 4, targetRepsOverride = 4)))
             val id = repo.startSession(0)
             repo.getSession(id)!!.exercises.single().sets.forEach { repo.saveSet(it.copy(completed = true)) }
             assertTrue(repo.finishSession(id))
@@ -34,6 +36,7 @@ class TrainingBackupTest {
             val uri = Uri.fromFile(file)
             backup.export(uri)
             val document = backup.read(uri)
+            assertEquals(11, JSONObject(document).getInt("roomVersion"))
             val before = repo.getSession(id)!!
             val next = database.getGzclpDao().progress("squat:T1")!!.recommendedGrams
             database.getGzclpDao().upsertProgram(GzclpProgramEntity(nextWorkoutIndex = 0))
@@ -42,10 +45,33 @@ class TrainingBackupTest {
             backup.restore(document)
             assertEquals(1, database.getGzclpDao().program()!!.nextWorkoutIndex)
             assertEquals(next, database.getGzclpDao().progress("squat:T1")!!.recommendedGrams)
+            assertEquals(4, database.getGzclpDao().progress("squat:T1")!!.targetSetsOverride)
+            assertEquals(4, database.getGzclpDao().progress("squat:T1")!!.targetRepsOverride)
             assertEquals(before, repo.getSession(id))
             assertEquals(1, database.getTrainingDataDao().currentBlock()!!.programId)
             assertEquals(1, database.getTrainingDataDao().readyPlan()!!.workoutIndex)
             assertTrue(database.getTrainingDataDao().eventsForSession(id).any { it.kind == "SESSION_COMPLETED" })
+
+            val legacy = JSONObject(document).put("roomVersion", 10)
+            val legacyTables = legacy.getJSONObject("tables")
+            val oldProgress = legacyTables.getJSONArray("gzclp_progress")
+            for (index in 0 until oldProgress.length()) {
+                oldProgress.getJSONObject(index).remove("targetSetsOverride")
+                oldProgress.getJSONObject(index).remove("targetRepsOverride")
+            }
+            val oldExercises = legacyTables.getJSONArray("gzclp_session_exercises")
+            for (index in 0 until oldExercises.length()) {
+                oldExercises.getJSONObject(index).remove("schemeCustomized")
+            }
+            val freshDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            try {
+                TrainingBackup(context, freshDatabase).restore(legacy.toString())
+                assertNull(freshDatabase.getGzclpDao().progress("squat:T1")!!.targetSetsOverride)
+                assertNull(freshDatabase.getGzclpDao().progress("squat:T1")!!.targetRepsOverride)
+                assertTrue(freshDatabase.getGzclpDao().session(id)!!.exercises.all {
+                    !it.exercise.schemeCustomized
+                })
+            } finally { freshDatabase.close() }
         } finally { database.close(); file.delete() }
     }
 

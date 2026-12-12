@@ -32,7 +32,11 @@ data class ReplayChange(
     val newGrams: Long,
     val oldStage: String,
     val newStage: String,
-    val reason: String
+    val reason: String,
+    val oldTargetSets: Int? = null,
+    val oldTargetReps: Int? = null,
+    val newTargetSets: Int? = null,
+    val newTargetReps: Int? = null
 )
 
 data class ReplayPreview(val sessionId: Long, val changes: List<ReplayChange>,
@@ -126,6 +130,9 @@ class GzclpRepository @Inject constructor(
     }
     suspend fun saveProgress(value: GzclpProgressEntity) = database.withTransaction {
         require(value.recommendedGrams > 0 && value.incrementGrams > 0)
+        require((value.targetSetsOverride == null) == (value.targetRepsOverride == null))
+        require(value.targetSetsOverride == null || value.targetSetsOverride in 1..20)
+        require(value.targetRepsOverride == null || value.targetRepsOverride in 1..30)
         val previous = dao.progress(value.progressionKey)
         if (previous != null && previous.copy(lastReason = value.lastReason,
             updatedAt = value.updatedAt) == value) return@withTransaction
@@ -294,7 +301,9 @@ class GzclpRepository @Inject constructor(
                 return@forEach
             }
             var replayed = LiftProgress(ex.exerciseId, Tier.valueOf(ex.tier), Stage.valueOf(ex.stage),
-                ex.recommendedGrams, inc, cycle, pending)
+                ex.recommendedGrams, inc, cycle, pending,
+                targetSetsOverride = if (ex.schemeCustomized) ex.targetSets else null,
+                targetRepsOverride = if (ex.schemeCustomized) ex.targetReps else null)
             var originalExpected: LiftProgress? = null
             var reason = current.lastReason
             sessions.forEach { session ->
@@ -309,22 +318,29 @@ class GzclpRepository @Inject constructor(
                 }
                 val original = LiftProgress(recorded.exerciseId, Tier.valueOf(recorded.tier),
                     Stage.valueOf(recorded.stage), recorded.recommendedGrams, recordedInc,
-                    recordedCycle, recordedPending)
-                if (originalExpected != null && (original.stage != originalExpected!!.stage ||
-                        original.recommendedGrams != originalExpected!!.recommendedGrams ||
-                        original.incrementGrams != originalExpected!!.incrementGrams ||
-                        original.pendingReset != originalExpected!!.pendingReset)) {
+                    recordedCycle, recordedPending,
+                    targetSetsOverride = if (recorded.schemeCustomized) recorded.targetSets else null,
+                    targetRepsOverride = if (recorded.schemeCustomized) recorded.targetReps else null)
+                val expected = originalExpected
+                if (expected != null && (original.stage != expected.stage ||
+                        original.recommendedGrams != expected.recommendedGrams ||
+                        original.incrementGrams != expected.incrementGrams ||
+                        original.pendingReset != expected.pendingReset ||
+                        original.targetSetsOverride != expected.targetSetsOverride ||
+                        original.targetRepsOverride != expected.targetRepsOverride)) {
                     conflicts += "${recorded.exerciseName} ${recorded.tier}: a later manual override or reset changes the progression path."
                     return@forEach
                 }
-                if (replayed.stage != original.stage ||
-                    GzclpEngine.prescription(replayed.tier, replayed.stage).sets != recorded.targetSets) {
+                if (replayed.stage != original.stage) {
                     conflicts += "${recorded.exerciseName} ${recorded.tier}: the corrected rep scheme differs from a later completed workout. Review that workout before changing today's target."
                     return@forEach
                 }
+                val replayProgress = replayed.copy(
+                    targetSetsOverride = if (recorded.schemeCustomized) recorded.targetSets else null,
+                    targetRepsOverride = if (recorded.schemeCustomized) recorded.targetReps else null)
                 val sets = if (recorded.skipped) emptyList() else item.sets.sortedBy { it.position }
-                    .map { CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed) }
-                val decision = GzclpEngine.evaluate(replayed, sets)
+                    .map { CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed, it.position) }
+                val decision = GzclpEngine.evaluate(replayProgress, sets)
                 replayed = decision.next
                 reason = decision.reason
                 historicalDecisions += recorded.copy(progressionReason = decision.reason,
@@ -338,16 +354,21 @@ class GzclpRepository @Inject constructor(
                     recommendedGrams = recorded.nextRecommendedGrams ?: originalDecision.next.recommendedGrams)
             }
             if (conflicts.none { it.startsWith("${ex.exerciseName} ${ex.tier}:") }) {
-                if (originalExpected != null && (current.stage != originalExpected!!.stage.name ||
-                        current.recommendedGrams != originalExpected!!.recommendedGrams ||
-                        current.incrementGrams != originalExpected!!.incrementGrams ||
-                        current.pendingReset != originalExpected!!.pendingReset)) {
+                val expected = originalExpected
+                if (expected != null && (current.stage != expected.stage.name ||
+                        current.recommendedGrams != expected.recommendedGrams ||
+                        current.incrementGrams != expected.incrementGrams ||
+                        current.pendingReset != expected.pendingReset ||
+                        current.targetSetsOverride != expected.targetSetsOverride ||
+                        current.targetRepsOverride != expected.targetRepsOverride)) {
                     conflicts += "${ex.exerciseName} ${ex.tier}: present progression was manually changed after the last workout."
                 } else {
                     updates[key] = replayed
                     if (replayed != current.toDomain()) changes += ReplayChange(key, ex.exerciseName, ex.tier,
                         current.recommendedGrams, replayed.recommendedGrams, current.stage,
-                        replayed.stage.name, reason)
+                        replayed.stage.name, reason,
+                        current.targetSetsOverride, current.targetRepsOverride,
+                        replayed.targetSetsOverride, replayed.targetRepsOverride)
                 }
             }
         }
@@ -414,7 +435,7 @@ class GzclpRepository @Inject constructor(
             val state = dao.progress(template.progressionKey)
                 ?: error("Missing progression for ${template.progressionKey}")
             require(!state.pendingReset) { "Reset ${template.exerciseName} before starting this workout" }
-            val prescription = GzclpEngine.prescription(Tier.valueOf(template.tier), Stage.valueOf(state.stage))
+            val prescription = GzclpEngine.prescription(state.toDomain())
             val exerciseId = dao.insertExercise(
                 GzclpSessionExerciseEntity(
                     sessionId = sessionId,
@@ -433,7 +454,8 @@ class GzclpRepository @Inject constructor(
                     loadMeaning = loadMeaning(template.exerciseId),
                     baselineIncrementGrams = state.incrementGrams,
                     baselineCycleStartGrams = state.cycleStartGrams,
-                    baselinePendingReset = state.pendingReset
+                    baselinePendingReset = state.pendingReset,
+                    schemeCustomized = state.targetSetsOverride != null
                 )
             )
             ledger.record("EXERCISE_PRESCRIBED", "gzclp_session_exercises", exerciseId.toString(),
@@ -607,6 +629,72 @@ class GzclpRepository @Inject constructor(
         if (owner.status == "COMPLETED") dao.upsertSession(owner.copy(historicalCorrection = true))
     }
 
+    /** Changes the active T1 target and saves that prescription for all later workouts. */
+    suspend fun adjustActiveLiftToFiveByThree(exerciseId: Long) = database.withTransaction {
+        val (session, item) = sessionExercise(exerciseId)
+        require(session.status == "ACTIVE") { "Only an active workout can be adjusted" }
+        val exercise = item.exercise
+        require(exercise.tier == "T1") { "Only T1 working schemes can be adjusted this way" }
+        require(!exercise.progressionKey.startsWith("session:")) {
+            "A temporary exercise substitution has no future progression to update"
+        }
+        require(!exercise.schemeCustomized && exercise.stage == "SECOND" &&
+            exercise.targetSets == 6 && exercise.targetReps == 2) {
+            "Only the standard T1 6×2+ prescription can be changed to 5×3+"
+        }
+        val progress = dao.progress(exercise.progressionKey) ?: error("Progression missing")
+        require(progress.tier == "T1" && progress.stage == "SECOND" &&
+            progress.targetSetsOverride == null && progress.targetRepsOverride == null) {
+            "T1 progression is not using the standard 6×2+ prescription"
+        }
+
+        val now = System.currentTimeMillis()
+        val progressBefore = ledger.snapshot("gzclp_progress", exercise.progressionKey)
+        dao.upsertProgress(progress.copy(targetSetsOverride = 5, targetRepsOverride = 3,
+            updatedAt = now))
+        ledger.record("LIFT_SCHEME_CUSTOMIZED", "gzclp_progress", exercise.progressionKey,
+            session.id, progressBefore,
+            reason = "User selected 5×3 for this lift and future sessions; only completed 5×3 work advances load.")
+
+        val exerciseBefore = ledger.snapshot("gzclp_session_exercises", exercise.id.toString())
+        dao.upsertExercise(exercise.copy(targetSets = 5, targetReps = 3, schemeCustomized = true))
+        ledger.record("SESSION_SCHEME_CHANGED", "gzclp_session_exercises", exercise.id.toString(),
+            session.id, exerciseBefore, "Target changed to 5×3; completed sets remain recorded.")
+
+        val workingSets = item.sets.filterNot { it.warmup }
+        workingSets.filter { !it.completed && it.position >= 5 }.forEach { set ->
+            val before = ledger.snapshot("gzclp_sets", set.id.toString())
+            dao.deleteSet(set.id)
+            ledger.record("WORK_SET_REMOVED_BY_SCHEME_CHANGE", "gzclp_sets", set.id.toString(),
+                session.id, before, "Pending set removed after changing the target to 5×3.")
+        }
+        val retained = workingSets.filter { it.completed || it.position < 5 }
+        retained.filter { !it.completed && it.position in 0..4 }.forEach { set ->
+            val updated = set.copy(targetReps = 3, actualReps = 3, amrap = set.position == 4)
+            if (updated != set) {
+                val before = ledger.snapshot("gzclp_sets", set.id.toString())
+                dao.upsertSet(updated)
+                ledger.record("SET_REALIGNED_TO_SCHEME", "gzclp_sets", set.id.toString(),
+                    session.id, before, "Set target aligned to 5×3; actual reps and load were preserved.")
+            }
+        }
+        val occupied = retained.map { it.position }.toSet()
+        (0..4).filterNot { it in occupied }.forEach { position ->
+            val setId = dao.upsertSet(GzclpSetEntity(
+                sessionExerciseId = exercise.id,
+                position = position,
+                targetReps = 3,
+                actualReps = 3,
+                targetGrams = exercise.recommendedGrams,
+                actualGrams = exercise.recommendedGrams,
+                amrap = position == 4,
+                createdAtMillis = now
+            ))
+            ledger.record("SET_PRESCRIBED", "gzclp_sets", setId.toString(), session.id,
+                before = null, reason = "Added pending set for the 5×3 target.")
+        }
+    }
+
     suspend fun saveSession(value: GzclpSessionEntity) = database.withTransaction {
         val current = dao.session(value.id)?.session ?: error("Session missing")
         // Completion and rotation are exclusively controlled by finishSession.
@@ -679,10 +767,12 @@ class GzclpRepository @Inject constructor(
                 recommendedGrams = exercise.recommendedGrams,
                 incrementGrams = old.incrementGrams,
                 cycleStartGrams = old.cycleStartGrams,
-                pendingReset = old.pendingReset
+                pendingReset = old.pendingReset,
+                targetSetsOverride = if (exercise.schemeCustomized) exercise.targetSets else null,
+                targetRepsOverride = if (exercise.schemeCustomized) exercise.targetReps else null
             )
             val completed = if (exercise.skipped) emptyList() else item.sets.sortedBy { it.position }.map {
-                CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed)
+                CompletedSet(it.actualReps, it.actualGrams, it.warmup, it.completed, it.position)
             }
             val decision = GzclpEngine.evaluate(model, completed)
             val exerciseBefore = ledger.snapshot("gzclp_session_exercises", exercise.id.toString())
@@ -749,7 +839,9 @@ class GzclpRepository @Inject constructor(
         recommendedGrams = recommendedGrams,
         incrementGrams = incrementGrams,
         cycleStartGrams = cycleStartGrams,
-        pendingReset = pendingReset
+        pendingReset = pendingReset,
+        targetSetsOverride = targetSetsOverride,
+        targetRepsOverride = targetRepsOverride
     )
 
     private fun GzclpProgressEntity.fromDecision(decision: org.librefit.gzclp.domain.ProgressionDecision) = copy(

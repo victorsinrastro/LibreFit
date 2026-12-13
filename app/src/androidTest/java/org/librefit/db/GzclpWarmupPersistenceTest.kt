@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.zip.ZipFile
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -22,6 +23,7 @@ import org.librefit.gzclp.domain.CompletedSet
 import org.librefit.gzclp.domain.PerformedVolume
 import org.librefit.gzclp.domain.GzclpWeights
 import org.librefit.gzclp.domain.WeightUnit
+import org.librefit.ui.screens.gzclp.WorkoutSetFocus
 
 @RunWith(AndroidJUnit4::class)
 class GzclpWarmupPersistenceTest {
@@ -136,14 +138,7 @@ class GzclpWarmupPersistenceTest {
         val archive = File(context.cacheDir, "gzclp-skip-${System.nanoTime()}.zip")
         try {
             val repo = GzclpRepository(db, db.getGzclpDao())
-            repo.configure(GzclpProgramEntity(),
-                listOf(
-                    GzclpTemplateExerciseEntity("a1-squat", 0, 0, "squat", "Squat", "T1", "squat:T1"),
-                    GzclpTemplateExerciseEntity("a1-bench", 0, 1, "bench", "Bench", "T2", "bench:T2")),
-                listOf(
-                    GzclpProgressEntity("squat:T1", "squat", "T1", recommendedGrams = 60_000, incrementGrams = 5_000),
-                    GzclpProgressEntity("bench:T2", "bench", "T2", recommendedGrams = 40_000, incrementGrams = 2_500)))
-            val sessionId = repo.startSession(0)
+            val sessionId = startTwoExerciseSession(repo)
             val initial = repo.getSession(sessionId)!!.exercises
             val squat = initial.first { it.exercise.exerciseId == "squat" }
             val bench = initial.first { it.exercise.exerciseId == "bench" }
@@ -300,30 +295,63 @@ class GzclpWarmupPersistenceTest {
         assertTrue(warmups.all { it.actualGrams == it.targetGrams })
     }
 
-    @Test fun skippingPendingWarmupsLeavesWorkingSetsAndCompletedWarmups() = withFixture { fixture ->
-        val repo = fixture.repository
-        val exerciseId = fixture.exerciseId
-        repo.generateWarmups(exerciseId)
-        val before = fixture.exercise()
-        val logged = before.sets.first { it.warmup }.copy(completed = true)
-        repo.saveSet(logged)
-        val pendingWarmups = fixture.exercise().sets.filter { it.warmup && !it.completed }.map { it.id }.toSet()
-        val workingIds = before.sets.filterNot { it.warmup }.map { it.id }
-        repo.skipPendingWarmups(exerciseId)
-        val resumed = fixture.exercise().sets
-        assertEquals(listOf(logged), resumed.filter { it.warmup }
-            .map { it.copy(completedAtMillis = null, lastEditedAtMillis = null) })
-        assertEquals(workingIds, resumed.filterNot { it.warmup }.map { it.id })
-        assertTrue(resumed.filterNot { it.warmup }.all { !it.completed })
+    private suspend fun startTwoExerciseSession(repo: GzclpRepository): Long {
+        repo.configure(GzclpProgramEntity(),
+            listOf(
+                GzclpTemplateExerciseEntity("a1-squat", 0, 0, "squat", "Squat", "T1", "squat:T1"),
+                GzclpTemplateExerciseEntity("a1-bench", 0, 1, "bench", "Bench", "T2", "bench:T2")),
+            listOf(
+                GzclpProgressEntity("squat:T1", "squat", "T1", recommendedGrams = 60_000, incrementGrams = 5_000),
+                GzclpProgressEntity("bench:T2", "bench", "T2", recommendedGrams = 40_000, incrementGrams = 2_500)))
+        return repo.startSession(0)
+    }
 
-        val skipEvents = fixture.db.getTrainingDataDao().eventsForSession(fixture.sessionId)
-            .filter { it.kind == "WARMUP_SKIPPED" }
-        assertEquals(pendingWarmups, skipEvents.map { it.subjectId.toLong() }.toSet())
-        assertTrue(skipEvents.all { event ->
-            val beforeJson = event.beforeJson?.let(::JSONObject) ?: return@all false
-            beforeJson.optInt("warmup") == 1 && beforeJson.optInt("completed") == 0 &&
-                event.afterJson == null && event.reason == "User skipped pending warm-up prescriptions"
-        })
+    @Test fun skippingPendingWarmupsFocusesWorkAndPreservesRestOfSession() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val dao = db.getGzclpDao()
+            val repo = GzclpRepository(db, dao)
+            val sessionId = startTwoExerciseSession(repo)
+            val exercises = repo.getSession(sessionId)!!.exercises
+            val exerciseId = exercises.single { it.exercise.exerciseId == "squat" }.exercise.id
+            exercises.forEach { repo.generateWarmups(it.exercise.id) }
+            val squat = repo.getSession(sessionId)!!.exercises.single { it.exercise.id == exerciseId }
+            repo.saveSet(squat.sets.first { it.warmup }.copy(completed = true))
+
+            val before = repo.getSession(sessionId)!!
+            val selected = before.exercises.single { it.exercise.id == exerciseId }
+            assertEquals(1, selected.sets.count { it.warmup && it.completed })
+            val other = before.exercises.single { it.exercise.id != exerciseId }
+            assertTrue(other.sets.any { it.warmup && !it.completed })
+            val pendingWarmups = selected.sets.filter { it.warmup && !it.completed }.map { it.id }.toSet()
+            assertTrue(pendingWarmups.size > 1)
+            assertTrue(WorkoutSetFocus(selected).nextSet?.id in pendingWarmups)
+            val firstWork = selected.sets.filter { !it.warmup && !it.completed }.minBy { it.position }
+            val progress = dao.observeProgress().first()
+
+            repo.skipPendingWarmups(exerciseId)
+
+            val reopened = GzclpRepository(db, dao)
+            assertEquals(sessionId, reopened.startSession(0))
+            val resumed = reopened.getSession(sessionId)!!
+            val updated = resumed.exercises.single { it.exercise.id == exerciseId }
+            assertEquals(firstWork, WorkoutSetFocus(updated).nextSet)
+            assertEquals(selected.copy(sets = selected.sets.filterNot { it.id in pendingWarmups }), updated)
+            assertEquals(other, resumed.exercises.single { it.exercise.id != exerciseId })
+            assertEquals(before.session, resumed.session)
+            assertEquals(progress, dao.observeProgress().first())
+
+            val skipEvents = db.getTrainingDataDao().eventsForSession(sessionId)
+                .filter { it.kind == "WARMUP_SKIPPED" }
+            assertEquals(pendingWarmups.size, skipEvents.size)
+            assertEquals(pendingWarmups, skipEvents.map { it.subjectId.toLong() }.toSet())
+            assertTrue(skipEvents.all { event ->
+                val beforeJson = event.beforeJson?.let(::JSONObject) ?: return@all false
+                beforeJson.optInt("warmup") == 1 && beforeJson.optInt("completed") == 0 &&
+                    event.afterJson == null && event.reason == "User skipped pending warm-up prescriptions"
+            })
+        } finally { db.close() }
     }
 
     @Test fun explicitRegenerationKeepsCompletedWarmupsAndWorkingSets() = withFixture { fixture ->

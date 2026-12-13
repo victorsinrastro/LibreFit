@@ -212,6 +212,14 @@ private fun displayVolume(sets: List<GzclpSetEntity>, unit: WeightUnit): String 
 private fun weightUnit(program: GzclpProgramEntity): WeightUnit =
     runCatching { WeightUnit.valueOf(program.unit) }.getOrDefault(WeightUnit.KG)
 
+internal class WorkoutSetFocus(item: GzclpExerciseWithSets) {
+    val warmups = item.sets.filter { it.warmup }.sortedBy { it.position }
+    val exerciseSets = item.sets.filterNot { it.warmup }.sortedBy { it.position }
+    val nextWarmup = if (item.exercise.skipped) null else warmups.firstOrNull { !it.completed }
+    val nextWorking = if (item.exercise.skipped) null else exerciseSets.firstOrNull { !it.completed }
+    val nextSet = nextWarmup ?: nextWorking
+}
+
 private fun GzclpExerciseWithSets.hasPendingWorkingSets() =
     !exercise.skipped && sets.any { !it.warmup && !it.completed }
 
@@ -455,11 +463,12 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
     val current = sorted.firstOrNull { it.exercise.id == chosenId } ?: unresolved ?: sorted.firstOrNull()
     val item = current ?: return
     val ex = item.exercise
-    val warmups = item.sets.filter { it.warmup }.sortedBy { it.position }
-    val exerciseSets = item.sets.filterNot { it.warmup }.sortedBy { it.position }
-    val nextWarmup = if (ex.skipped) null else warmups.firstOrNull { !it.completed }
-    val nextWorking = if (ex.skipped) null else exerciseSets.firstOrNull { !it.completed }
-    val nextSet = nextWarmup ?: nextWorking
+    val focus = WorkoutSetFocus(item)
+    val warmups = focus.warmups
+    val exerciseSets = focus.exerciseSets
+    val nextWarmup = focus.nextWarmup
+    val nextWorking = focus.nextWorking
+    val nextSet = focus.nextSet
     var workingWeightInput by remember(ex.id, ex.recommendedGrams) {
         mutableStateOf(displayWeight(ex.recommendedGrams, unit))
     }

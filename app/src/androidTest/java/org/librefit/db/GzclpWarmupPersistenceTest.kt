@@ -40,6 +40,7 @@ class GzclpWarmupPersistenceTest {
         plateInventory: String = if (unit == WeightUnit.KG) "20000:2,15000:2,10000:2,5000:2,2500:2,1250:2"
             else listOf(45.0, 35.0, 25.0, 10.0, 5.0, 2.5)
                 .joinToString(",") { "${GzclpWeights.toGrams(it, WeightUnit.LB)}:2" },
+        tier: String = "T1",
         block: suspend (PersistenceFixture) -> Unit
     ) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -47,9 +48,9 @@ class GzclpWarmupPersistenceTest {
         val repository = GzclpRepository(db, db.getGzclpDao())
         repository.configure(
             GzclpProgramEntity(unit = unit.name, barGrams = barGrams, plateInventory = plateInventory),
-            listOf(GzclpTemplateExerciseEntity("a1-squat", 0, 0, "squat", "Squat", "T1", "squat:T1")),
+            listOf(GzclpTemplateExerciseEntity("a1-squat", 0, 0, "squat", "Squat", tier, "squat:$tier")),
             listOf(GzclpProgressEntity(
-                "squat:T1", "squat", "T1",
+                "squat:$tier", "squat", tier,
                 recommendedGrams = recommendedGrams,
                 incrementGrams = incrementGrams
             ))
@@ -95,6 +96,38 @@ class GzclpWarmupPersistenceTest {
             assertTrue(squat.sets.filter { !it.warmup && !it.completed }.all { it.actualGrams == chosen })
             assertEquals(original, resumed.first { it.exercise.exerciseId == "bench" }.sets.first { !it.warmup }.actualGrams)
         } finally { db.close() }
+    }
+
+    @Test fun t2WeightChangePersistsAfterCompletingFirstSet() = withFixture(
+        unit = WeightUnit.LB,
+        recommendedGrams = GzclpWeights.toGrams(90.0, WeightUnit.LB),
+        tier = "T2"
+    ) { fixture ->
+        val chosen = GzclpWeights.toGrams(95.0, WeightUnit.LB)
+        val working = fixture.exercise().sets.filterNot { it.warmup }.sortedBy { it.position }
+        assertTrue(working.size >= 3)
+        assertTrue(working.all { it.actualGrams == GzclpWeights.toGrams(90.0, WeightUnit.LB) })
+        val first = working.first()
+        fixture.repository.saveSet(first.copy(
+            actualGrams = chosen, completed = true, actualReps = first.targetReps
+        ))
+
+        val resumed = fixture.exercise().sets.filterNot { it.warmup }.sortedBy { it.position }
+        assertEquals(working.map { it.id }, resumed.map { it.id })
+        val completed = resumed.first()
+        assertTrue(completed.completed)
+        assertTrue(resumed.drop(1).all { !it.completed })
+        assertTrue(resumed.all { it.actualGrams == chosen && it.targetGrams == chosen })
+
+        fixture.repository.saveSet(resumed[1].copy(actualGrams = first.actualGrams))
+        val updated = fixture.exercise().sets.associateBy { it.id }
+        assertEquals(completed, updated.getValue(completed.id))
+        resumed.drop(1).forEach {
+            val pending = updated.getValue(it.id)
+            assertTrue(!pending.completed)
+            assertEquals(first.actualGrams, pending.actualGrams)
+            assertEquals(first.actualGrams, pending.targetGrams)
+        }
     }
 
     @Test fun threeOfFiveThenSkipTwoPreservesT2AndProgression() = runBlocking {

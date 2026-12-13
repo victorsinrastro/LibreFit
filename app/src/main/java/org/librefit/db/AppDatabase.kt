@@ -34,6 +34,7 @@ import org.librefit.db.entity.TrainingMeasurementDefinitionEntity
 import org.librefit.db.entity.TrainingMeasurementEntity
 import org.librefit.db.entity.TrainingBlockEntity
 import org.librefit.db.entity.TrainingPlanEntity
+import org.librefit.db.entity.TrainingSyncStateEntity
 import org.librefit.db.entity.ExerciseDC
 import org.librefit.db.entity.Measurement
 import org.librefit.db.entity.Set
@@ -44,8 +45,9 @@ import org.librefit.db.entity.Workout
         GzclpProgramEntity::class, GzclpTemplateExerciseEntity::class, GzclpProgressEntity::class,
         GzclpSessionEntity::class, GzclpSessionExerciseEntity::class, GzclpSetEntity::class,
         TrainingEventEntity::class, TrainingMeasurementDefinitionEntity::class,
-        TrainingMeasurementEntity::class, TrainingBlockEntity::class, TrainingPlanEntity::class],
-    version = 11,
+        TrainingMeasurementEntity::class, TrainingBlockEntity::class, TrainingPlanEntity::class,
+        TrainingSyncStateEntity::class],
+    version = 12,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -92,6 +94,16 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE gzclp_progress ADD COLUMN targetSetsOverride INTEGER")
                 db.execSQL("ALTER TABLE gzclp_progress ADD COLUMN targetRepsOverride INTEGER")
                 db.execSQL("ALTER TABLE gzclp_session_exercises ADD COLUMN schemeCustomized INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE gzclp_sessions ADD COLUMN timeZoneId TEXT")
+                db.execSQL("ALTER TABLE gzclp_sessions ADD COLUMN syncId TEXT")
+                db.execSQL("CREATE TABLE IF NOT EXISTS training_sync_state (sessionId INTEGER NOT NULL PRIMARY KEY, sourceSessionId TEXT NOT NULL, revision INTEGER NOT NULL, snapshotHash TEXT NOT NULL, payloadJson TEXT, runId TEXT, recordState TEXT NOT NULL, status TEXT NOT NULL, attemptCount INTEGER NOT NULL, statusChecks INTEGER NOT NULL, createdAtMillis INTEGER NOT NULL, updatedAtMillis INTEGER NOT NULL, lastSuccessAtMillis INTEGER, lastError TEXT)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_training_sync_state_status ON training_sync_state(status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_training_sync_state_updatedAtMillis ON training_sync_state(updatedAtMillis)")
             }
         }
 

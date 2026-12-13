@@ -12,6 +12,7 @@ import org.librefit.db.entity.TrainingMeasurementDefinitionEntity
 import org.librefit.db.entity.TrainingMeasurementEntity
 import org.librefit.db.entity.TrainingBlockEntity
 import org.librefit.db.entity.TrainingPlanEntity
+import org.librefit.db.entity.TrainingSyncStateEntity
 
 @Dao
 interface TrainingDataDao {
@@ -20,6 +21,9 @@ interface TrainingDataDao {
 
     @Query("SELECT * FROM training_blocks ORDER BY startedAtMillis DESC LIMIT 1")
     suspend fun currentBlock(): TrainingBlockEntity?
+
+    @Query("SELECT * FROM training_blocks WHERE id = :id")
+    suspend fun block(id: String): TrainingBlockEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlan(value: TrainingPlanEntity)
@@ -84,4 +88,45 @@ interface TrainingDataDao {
 
     @Query("DELETE FROM training_measurement_definitions WHERE id = :id")
     suspend fun deleteDefinition(id: String)
+
+    @Query("SELECT * FROM training_sync_state ORDER BY updatedAtMillis DESC")
+    fun observeSyncStates(): Flow<List<TrainingSyncStateEntity>>
+
+    @Query("SELECT * FROM training_sync_state ORDER BY sessionId")
+    suspend fun syncStates(): List<TrainingSyncStateEntity>
+
+    @Query("SELECT * FROM training_sync_state WHERE status = 'PENDING' " +
+        "ORDER BY updatedAtMillis, sessionId LIMIT :limit")
+    suspend fun pendingSyncStatesToProcess(limit: Int): List<TrainingSyncStateEntity>
+
+    @Query("SELECT * FROM training_sync_state WHERE status = 'RECEIVED' " +
+        "ORDER BY updatedAtMillis, sessionId LIMIT :limit")
+    suspend fun receivedSyncStatesToCheck(limit: Int): List<TrainingSyncStateEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM training_sync_state WHERE status = 'PENDING')")
+    suspend fun hasPendingSyncStates(): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM training_sync_state WHERE status = 'RECEIVED' AND statusChecks < 5)")
+    suspend fun hasReceivedSyncStatesToCheck(): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM training_sync_state WHERE status = 'RECEIVED')")
+    suspend fun hasReceivedSyncStates(): Boolean
+
+    @Query("UPDATE training_sync_state SET status = 'PENDING', attemptCount = 0, statusChecks = 0, " +
+        "updatedAtMillis = MAX(updatedAtMillis + 1, :updatedAtMillis) WHERE status != 'LOCAL'")
+    suspend fun resetSyncStatesForReplay(updatedAtMillis: Long): Int
+
+    @Query("SELECT * FROM training_sync_state WHERE sessionId = :sessionId")
+    suspend fun syncState(sessionId: Long): TrainingSyncStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncState(value: TrainingSyncStateEntity)
+
+    @Query("UPDATE training_sync_state SET status = :status, attemptCount = :attemptCount, " +
+        "statusChecks = :statusChecks, updatedAtMillis = :updatedAtMillis, " +
+        "lastSuccessAtMillis = :lastSuccessAtMillis, lastError = :lastError " +
+        "WHERE sessionId = :sessionId AND revision = :revision AND updatedAtMillis = :expectedUpdatedAtMillis")
+    suspend fun updateSyncStateIfCurrent(sessionId: Long, revision: Long, expectedUpdatedAtMillis: Long, status: String,
+        attemptCount: Int, statusChecks: Int, updatedAtMillis: Long,
+        lastSuccessAtMillis: Long?, lastError: String?): Int
 }

@@ -43,7 +43,7 @@ class GzclpMigrationTest {
             }
             val migrated = Room.databaseBuilder(app, AppDatabase::class.java, name)
                 .addMigrations(AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10,
-                    AppDatabase.MIGRATION_10_11).build()
+                    AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
             try {
                 migrated.openHelper.writableDatabase.query("SELECT actualReps, completedAtMillis FROM gzclp_sets WHERE id=43")
                     .use { cursor ->
@@ -57,6 +57,10 @@ class GzclpMigrationTest {
                     .use { cursor -> assertTrue(cursor.moveToFirst()); assertEquals(0, cursor.getInt(0)) }
                 migrated.openHelper.writableDatabase.query("SELECT targetSetsOverride, targetRepsOverride FROM gzclp_progress WHERE progressionKey='squat:T1'")
                     .use { cursor -> assertTrue(cursor.moveToFirst()); assertTrue(cursor.isNull(0)); assertTrue(cursor.isNull(1)) }
+                migrated.openHelper.writableDatabase.query("SELECT timeZoneId, syncId FROM gzclp_sessions WHERE id=41")
+                    .use { cursor -> assertTrue(cursor.moveToFirst()); assertTrue(cursor.isNull(0)); assertTrue(cursor.isNull(1)) }
+                migrated.openHelper.writableDatabase.query("SELECT sourceSessionId FROM training_sync_state LIMIT 0")
+                    .close()
             } finally { migrated.close() }
         } finally { app.deleteDatabase(name) }
     }
@@ -94,7 +98,7 @@ class GzclpMigrationTest {
                 .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_5_6,
                     AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8,
                     AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10,
-                    AppDatabase.MIGRATION_10_11)
+                    AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12)
                 .build()
             try {
                     migrated.openHelper.writableDatabase.query(

@@ -12,6 +12,8 @@ import javax.inject.Inject
 import org.json.JSONArray
 import org.json.JSONObject
 import org.librefit.db.AppDatabase
+import org.librefit.db.entity.GzclpSessionEntity
+import org.librefit.db.entity.TrainingSyncStateEntity
 
 /** Version 2 includes the first-party training ledger and custom observations. */
 class TrainingBackup @Inject constructor(
@@ -22,12 +24,12 @@ class TrainingBackup @Inject constructor(
         "gzclp_program", "gzclp_template_exercises", "gzclp_progress", "gzclp_sessions",
         "gzclp_session_exercises", "gzclp_sets", "training_events",
         "training_measurement_definitions", "training_measurements", "training_blocks",
-        "training_plans")
+        "training_plans", "training_sync_state")
 
     suspend fun export(uri: Uri) {
         val document = database.withTransaction {
             val body = JSONObject().put("format", "librefit-training-backup")
-                .put("version", 2).put("roomVersion", 11)
+                .put("version", 2).put("roomVersion", 12)
             val data = JSONObject()
             tables.forEach { table ->
                 val rows = JSONArray()
@@ -92,10 +94,18 @@ class TrainingBackup @Inject constructor(
         return "$completed completed GZCLP workouts, ${data.getJSONArray("gzclp_sets").length()} logged sets. Restoring replaces local app data."
     }
 
-    suspend fun restore(document: String) {
+    suspend fun restore(
+        document: String,
+        mergeSyncStates: suspend (
+            previous: List<TrainingSyncStateEntity>,
+            restored: List<TrainingSyncStateEntity>,
+            sessions: List<GzclpSessionEntity>
+        ) -> Unit = { _, _, _ -> }
+    ) {
         val data = parse(document) // Validate entirely before beginning the transaction.
         database.withTransaction {
             val db = database.openHelper.writableDatabase
+            val previousSyncStates = database.getTrainingDataDao().syncStates()
             tables.asReversed().forEach { db.execSQL("DELETE FROM $it") }
             tables.forEach { table ->
                 val rows = data.getJSONArray(table)
@@ -128,6 +138,8 @@ class TrainingBackup @Inject constructor(
                 db.execSQL("INSERT INTO training_blocks (id,programId,startedAtMillis,endedAtMillis,firstWorkoutIndex,rotationJson,initialProgramJson,provenance) SELECT 'restored-legacy-block-1',id,createdAt,NULL,nextWorkoutIndex,'[0,1,2,3]',NULL,'LEGACY' FROM gzclp_program")
                 db.execSQL("INSERT INTO training_plans (id,blockId,workoutIndex,createdAtMillis,startedAtMillis,completedAtMillis,sessionId,status,templateSnapshotJson,progressionSnapshotJson,provenance) SELECT 'restored-legacy-plan-1','restored-legacy-block-1',p.nextWorkoutIndex,NULL,s.startedAt,NULL,s.id,CASE WHEN s.id IS NULL THEN 'READY' ELSE 'STARTED' END,NULL,NULL,'LEGACY' FROM gzclp_program p LEFT JOIN gzclp_sessions s ON s.id=(SELECT id FROM gzclp_sessions WHERE status='ACTIVE' ORDER BY startedAt DESC LIMIT 1)")
             }
+            mergeSyncStates(previousSyncStates, database.getTrainingDataDao().syncStates(),
+                database.getGzclpDao().allSessions())
         }
     }
 
@@ -139,11 +151,13 @@ class TrainingBackup @Inject constructor(
             "Unsupported backup format"
         }
         val roomVersion = root.optInt("roomVersion")
-        require(roomVersion in 7..11 && (version != 2 || roomVersion in 9..11)) {
+        require(roomVersion in 7..12 && (version != 2 || roomVersion in 9..12)) {
             "This backup uses an incompatible database version"
         }
         val data = root.getJSONObject("tables")
         if (version == 1) tables.drop(11).forEach { data.put(it, JSONArray()) }
+        else if (roomVersion < 12 && !data.has("training_sync_state"))
+            data.put("training_sync_state", JSONArray())
         val db = database.openHelper.readableDatabase
         tables.forEach { table ->
             val allowed = mutableSetOf<String>()
@@ -155,7 +169,11 @@ class TrainingBackup @Inject constructor(
             for (index in 0 until rows.length()) {
                 val row = rows.getJSONObject(index)
                 require(row.keys().asSequence().all { it in allowed }) { "Unknown $table column" }
-                val idKey = if (table == "gzclp_progress") "progressionKey" else if (table == "gzclp_template_exercises") "id" else "id"
+                val idKey = when (table) {
+                    "gzclp_progress" -> "progressionKey"
+                    "training_sync_state" -> "sessionId"
+                    else -> "id"
+                }
                 if (row.has(idKey)) require(identities.add(row.get(idKey).toString())) { "Duplicate $table record" }
                 if (table == "gzclp_progress") {
                     val sets = row.opt("targetSetsOverride")

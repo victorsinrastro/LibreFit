@@ -43,6 +43,32 @@ pre-migration event sequences. A pre-version-9 active session has an unknown act
 requires an explicit user correction before it can be paused or finished. Older completed sessions
 keep their original duration behavior.
 
+## Automatic vault sync
+
+Settings → Data can connect the app to the authenticated HTTPS receiver used by the private
+`health-connect-exporter` project. Saving a receiver origin and bearer token queues a backfill of
+completed GZCLP sessions. Later completions, corrections, and deletions update a durable local
+outbox and sync in the background; active sessions remain local until completion. The session's
+stable UUID is part of the normal training backup so the vault identity survives a supported
+restore. Delivery revisions also use the event history when available, then advance whenever the
+session snapshot changes.
+
+The app stores the bearer token encrypted with an Android Keystore key in non-backed-up storage.
+The receiver URL and credential are not included in training backups. The outbox is included so
+retry envelopes and pending deletion tombstones survive backup restore. Uploads preserve integer
+gram loads, null values, timestamps, the supported IANA zone, and explicit completed/omitted set
+status. Notes, cues, free-text event snapshots, custom measurements, and generic workout tables are
+excluded. The receiver acknowledges durable receipt first; the app reports an imported session
+only after the existing vault importer confirms persistence. Settings shows pending, received,
+persisted, superseded, and failed counts, plus the latest local success time and a sanitized error.
+The configured HTTPS origin must be reachable from the phone; physical-device and outside-LAN
+readback still need release validation before enabling a live route.
+
+The canonical vault file is `data/training/librefit/sessions.jsonl`. It is separate from
+`data/health/workouts.csv`, which remains the summary of Health Connect exercise sessions. Detailed
+LibreFit sessions should be used for set-by-set training analysis; counting both sources as the same
+workout would double count a training day.
+
 ## External health context
 
 The separate private `health-connect-exporter` project uses a versioned JSONL payload with
@@ -77,7 +103,7 @@ database 10 preserves rows and leaves previously unrecorded set times null.
 
 ## Verification and limits
 
-Emulator tests cover schema 8→10 migration, version 1 and 2 backup restore, set timestamps,
+Emulator tests cover schema 8→12 migration, version 1 and 2 backup restore, set timestamps,
 no-op revision deduplication, progression revisions, all-set ZIP export and independent ZIP/JSON
 readback, custom measurement validation and round trip, privacy filtering, Health Connect
 idempotency, missing values, tombstones, and legacy workout revisions. The archive is not itself a

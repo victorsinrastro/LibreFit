@@ -85,3 +85,22 @@ data class TrainingMeasurementEntity(
     val quality: String = "OBSERVED",
     val notes: String = ""
 )
+
+/** One durable latest snapshot/tombstone per completed session awaiting vault sync. */
+@Entity(tableName = "training_sync_state", indices = [Index("status"), Index("updatedAtMillis")])
+data class TrainingSyncStateEntity(
+    @PrimaryKey val sessionId: Long,
+    val sourceSessionId: String,
+    val revision: Long,
+    val snapshotHash: String,
+    val payloadJson: String?,
+    val runId: String?,
+    val recordState: String,
+    val status: String,
+    val attemptCount: Int = 0,
+    val statusChecks: Int = 0,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
+    val lastSuccessAtMillis: Long? = null,
+    val lastError: String? = null
+)

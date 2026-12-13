@@ -60,6 +60,9 @@ interface GzclpDao {
     @Query("SELECT * FROM gzclp_sessions WHERE status = 'COMPLETED' ORDER BY finishedAt, id")
     suspend fun completedSessionsAsc(): List<GzclpSessionEntity>
 
+    @Query("SELECT * FROM gzclp_sessions ORDER BY id")
+    suspend fun allSessions(): List<GzclpSessionEntity>
+
     @Transaction
     @Query("SELECT * FROM gzclp_sessions WHERE id = :id")
     suspend fun session(id: Long): GzclpSessionWithDetails?
@@ -69,6 +72,9 @@ interface GzclpDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSession(value: GzclpSessionEntity)
+
+    @Query("UPDATE gzclp_sessions SET syncId = :syncId WHERE id = :id AND syncId IS NULL")
+    suspend fun assignSyncId(id: Long, syncId: String): Int
 
     @Insert
     suspend fun insertExercise(value: GzclpSessionExerciseEntity): Long

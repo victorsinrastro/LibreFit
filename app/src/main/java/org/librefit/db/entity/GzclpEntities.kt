@@ -66,6 +66,10 @@ data class GzclpSessionEntity(
     val activeElapsedMillis: Long? = null,
     val activeSinceMillis: Long? = null,
     val notes: String = "",
+    /** IANA zone captured when the session starts; null on legacy sessions. */
+    val timeZoneId: String? = null,
+    /** Stable cross-backup identity used by the vault sync; null on legacy sessions. */
+    val syncId: String? = null,
     val restDeadlineMillis: Long = 0,
     val restPausedMillis: Long = 0,
     val progressionApplied: Boolean = false,

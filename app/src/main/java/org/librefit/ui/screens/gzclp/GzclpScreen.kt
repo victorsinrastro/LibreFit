@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.unit.dp
@@ -68,6 +69,8 @@ fun GzclpScreen(navController: NavHostController, viewModel: GzclpViewModel = hi
     val healthPreview by viewModel.healthPreview.collectAsStateWithLifecycle()
     val replayPreview by viewModel.replayPreview.collectAsStateWithLifecycle()
     val onboardingDraft by viewModel.onboardingDraft.collectAsStateWithLifecycle()
+    val trainingSyncBaseUrl by viewModel.trainingSyncBaseUrl.collectAsStateWithLifecycle()
+    val trainingSyncStatus by viewModel.trainingSyncStatus.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf("Today") }
     var showAppMenu by remember { mutableStateOf(false) }
 
@@ -189,7 +192,8 @@ fun GzclpScreen(navController: NavHostController, viewModel: GzclpViewModel = hi
                             restorePreview, viewModel::confirmRestore, viewModel::cancelRestore,
                             viewModel::defineMeasurement, viewModel::clearRevisionHistory,
                             viewModel::previewHealthImport, healthPreview,
-                            viewModel::confirmHealthImport, viewModel::cancelHealthImport)
+                            viewModel::confirmHealthImport, viewModel::cancelHealthImport,
+                            trainingSyncBaseUrl, trainingSyncStatus, viewModel::saveTrainingSync)
                     }
                 }
             }
@@ -1277,7 +1281,9 @@ private fun ProgramSettings(program: GzclpProgramEntity,
     onDefineMeasurement: (String, String, String, String?, Double?, Double?) -> Unit,
     onClearRevisions: () -> Unit,
     onPreviewHealth: (android.net.Uri) -> Unit, healthPreview: String?,
-    onConfirmHealth: () -> Unit, onCancelHealth: () -> Unit) {
+    onConfirmHealth: () -> Unit, onCancelHealth: () -> Unit,
+    trainingSyncBaseUrl: String, trainingSyncStatus: String,
+    onSaveTrainingSync: (String, String) -> Unit) {
     val unit = weightUnit(program)
     val context = LocalContext.current
     var notificationsGranted by remember { mutableStateOf(Build.VERSION.SDK_INT < 33 ||
@@ -1297,6 +1303,8 @@ private fun ProgramSettings(program: GzclpProgramEntity,
     var measurementUnit by rememberSaveable { mutableStateOf("") }
     var measurementMinimum by rememberSaveable { mutableStateOf("") }
     var measurementMaximum by rememberSaveable { mutableStateOf("") }
+    var syncUrl by rememberSaveable(trainingSyncBaseUrl) { mutableStateOf(trainingSyncBaseUrl) }
+    var syncToken by remember { mutableStateOf("") }
     var showClearRevisions by remember { mutableStateOf(false) }
     val settingsScroll = rememberScrollState()
     LaunchedEffect(group) { settingsScroll.scrollTo(0) }
@@ -1338,6 +1346,33 @@ private fun ProgramSettings(program: GzclpProgramEntity,
         }
         if (group == "Data") {
         Text("Data ownership", style = MaterialTheme.typography.titleLarge)
+        Text("Automatic vault sync", style = MaterialTheme.typography.titleMedium)
+        Text("Completed GZCLP sessions sync over HTTPS. Active workouts stay local until completion. Notes, cues, and Health Connect workout summaries are not sent.",
+            style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(value = syncUrl, onValueChange = { syncUrl = it },
+            label = { Text("Vault receiver HTTPS URL") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+            modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = syncToken, onValueChange = { syncToken = it },
+            label = { Text("Bearer token") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                onSaveTrainingSync(syncUrl, syncToken)
+                syncToken = ""
+            }, enabled = syncUrl.isNotBlank() && syncToken.isNotBlank()) {
+                Text(if (trainingSyncBaseUrl.isBlank()) "Enable and sync history" else "Save and sync")
+            }
+            if (trainingSyncBaseUrl.isNotBlank()) TextButton(onClick = {
+                syncUrl = ""
+                syncToken = ""
+                onSaveTrainingSync("", "")
+            }) { Text("Disable") }
+        }
+        Text("$trainingSyncStatus. The token is stored encrypted on this device and excluded from backups.",
+            style = MaterialTheme.typography.bodySmall)
         TextButton(onClick = { backupLauncher.launch("librefit-training-backup.json") }) { Text("Export complete backup") }
         TextButton(onClick = { csvLauncher.launch("librefit-workouts.csv") }) { Text("Export workout CSV") }
         Text("Analysis archive", style = MaterialTheme.typography.titleMedium)

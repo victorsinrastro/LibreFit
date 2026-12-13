@@ -9,18 +9,36 @@
 package org.librefit
 
 import android.app.Application
+import android.app.ActivityManager
+import android.os.Build
+import android.os.Process
+import androidx.work.Configuration
+import androidx.hilt.work.HiltWorkerFactory
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import org.librefit.db.repository.DatasetRepository
+import org.librefit.gzclp.data.TrainingSyncCoordinator
 import org.librefit.util.GlobalExceptionHandler
 import javax.inject.Inject
 
 @HiltAndroidApp
-class MainApplication : Application() {
+class MainApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var globalExceptionHandler: GlobalExceptionHandler
 
     @Inject
     lateinit var datasetRepository: DatasetRepository
+
+    @Inject
+    lateinit var trainingSyncCoordinator: TrainingSyncCoordinator
+
+    @Inject
+    lateinit var workerFactory: HiltWorkerFactory
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
 
     override fun onCreate() {
         super.onCreate()
@@ -29,5 +47,16 @@ class MainApplication : Application() {
 
         // Update dataset on each app update
         datasetRepository.updateDatasetOnAppUpdate()
+
+        if (isMainProcess())
+            trainingSyncCoordinator.watchInvalidations(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    }
+
+    private fun isMainProcess(): Boolean {
+        val process = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName() else {
+            (getSystemService(ACTIVITY_SERVICE) as ActivityManager).runningAppProcesses
+                ?.firstOrNull { it.pid == Process.myPid() }?.processName
+        }
+        return process == packageName
     }
 }

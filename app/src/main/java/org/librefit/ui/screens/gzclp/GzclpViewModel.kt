@@ -7,6 +7,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
@@ -25,6 +26,9 @@ import org.librefit.gzclp.data.TrainingAnalysisExport
 import org.librefit.gzclp.data.TrainingMeasurements
 import org.librefit.gzclp.data.HealthConnectJsonlImport
 import org.librefit.gzclp.data.GzclpRestNotification
+import org.librefit.gzclp.data.TrainingSyncConfigStore
+import org.librefit.gzclp.data.TrainingSyncCoordinator
+import org.librefit.gzclp.data.trainingSyncStatusText
 import android.net.Uri
 import org.librefit.gzclp.domain.GzclpWeights
 import org.librefit.gzclp.domain.WeightUnit
@@ -57,10 +61,17 @@ class GzclpViewModel @Inject constructor(
     private val measurements: TrainingMeasurements,
     private val healthImport: HealthConnectJsonlImport,
     private val restNotification: GzclpRestNotification,
-    private val onboardingDraftStore: GzclpOnboardingDraftStore
+    private val onboardingDraftStore: GzclpOnboardingDraftStore,
+    private val trainingSyncConfig: TrainingSyncConfigStore,
+    private val trainingSyncCoordinator: TrainingSyncCoordinator
 ) : ViewModel() {
     private val sessionEditMutex = Mutex()
     val ready = MutableStateFlow(false)
+    val trainingSyncBaseUrl = MutableStateFlow(trainingSyncConfig.baseUrl())
+    val trainingSyncStatus = trainingSyncCoordinator.observeStatus().map(::trainingSyncStatusText)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000),
+            "0 imported · 0 received · 0 waiting · 0 newer in vault · 0 need attention\n" +
+                "Last success: none · Last error: none")
     val onboardingDraft = MutableStateFlow<GzclpOnboardingDraft?>(null)
     init { viewModelScope.launch {
         onboardingDraft.value = onboardingDraftStore.draft.first()
@@ -73,6 +84,17 @@ class GzclpViewModel @Inject constructor(
     } }
     fun saveOnboardingDraft(value: GzclpOnboardingDraft) = viewModelScope.launch {
         onboardingDraftStore.save(value)
+    }
+    fun saveTrainingSync(baseUrl: String, token: String): kotlinx.coroutines.Job = viewModelScope.launch {
+        try {
+            trainingSyncCoordinator.saveConfig(baseUrl, token)
+            trainingSyncBaseUrl.value = if (baseUrl.isBlank() && token.isBlank()) "" else trainingSyncConfig.baseUrl()
+            clearError()
+        } catch (e: Exception) {
+            error.value = e.message ?: "Sync settings could not be saved"
+            retryLabel.value = null
+            retryAction = null
+        }
     }
     val program = repository.program.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val templates = repository.templates.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -212,7 +234,10 @@ class GzclpViewModel @Inject constructor(
     fun cancelRestore() { pendingRestore = null; restorePreview.value = null }
     fun confirmRestore(): kotlinx.coroutines.Job = viewModelScope.launch {
         try {
-            backup.restore(pendingRestore ?: return@launch)
+            backup.restore(pendingRestore ?: return@launch) { previous, restored, sessions ->
+                trainingSyncCoordinator.mergeRestoredOutbox(previous, restored, sessions)
+            }
+            trainingSyncCoordinator.reconcileAndSchedule(force = true)
             selectedSession.value = null
             cancelRestore()
             clearError()

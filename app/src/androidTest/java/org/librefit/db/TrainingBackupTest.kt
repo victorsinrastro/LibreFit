@@ -14,6 +14,7 @@ import org.junit.runner.RunWith
 import org.librefit.db.entity.GzclpProgramEntity
 import org.librefit.db.entity.GzclpProgressEntity
 import org.librefit.db.entity.GzclpTemplateExerciseEntity
+import org.librefit.db.entity.TrainingSyncStateEntity
 import org.librefit.db.repository.GzclpRepository
 import org.librefit.gzclp.data.TrainingBackup
 
@@ -32,22 +33,49 @@ class TrainingBackupTest {
             val id = repo.startSession(0)
             repo.getSession(id)!!.exercises.single().sets.forEach { repo.saveSet(it.copy(completed = true)) }
             assertTrue(repo.finishSession(id))
+            val syncState = TrainingSyncStateEntity(sessionId = id,
+                sourceSessionId = "9b443f0c-6853-4fd7-bf16-2518556706c9", revision = 8,
+                snapshotHash = "a".repeat(64),
+                payloadJson = "{\"chunk_id\":\"stable-chunk\",\"synced_at\":\"2026-12-12T12:00:00Z\"}",
+                runId = "dc67a3ca-60d5-3a67-b1f1-c5030cabf6c2", recordState = "COMPLETED",
+                status = "PENDING", createdAtMillis = 1_797_000_000_000L,
+                updatedAtMillis = 1_797_000_000_100L)
+            database.getTrainingDataDao().upsertSyncState(syncState)
             val backup = TrainingBackup(context, database)
             val uri = Uri.fromFile(file)
             backup.export(uri)
             val document = backup.read(uri)
-            assertEquals(11, JSONObject(document).getInt("roomVersion"))
+            assertEquals(12, JSONObject(document).getInt("roomVersion"))
+            assertEquals(1, JSONObject(document).getJSONObject("tables")
+                .getJSONArray("training_sync_state").length())
             val before = repo.getSession(id)!!
             val next = database.getGzclpDao().progress("squat:T1")!!.recommendedGrams
             database.getGzclpDao().upsertProgram(GzclpProgramEntity(nextWorkoutIndex = 0))
             database.getGzclpDao().upsertProgress(GzclpProgressEntity("squat:T1", "squat", "T1",
                 recommendedGrams = 1_000, incrementGrams = 1_000))
+            val rollbackSurvivor = syncState.copy(sessionId = id + 100,
+                sourceSessionId = "restore-rollback-survivor")
+            database.getTrainingDataDao().upsertSyncState(rollbackSurvivor)
+            val failedMerge = runCatching {
+                backup.restore(document) { _, _, _ -> error("synthetic outbox merge failure") }
+            }
+            assertTrue(failedMerge.isFailure)
+            assertEquals(rollbackSurvivor,
+                database.getTrainingDataDao().syncState(rollbackSurvivor.sessionId))
             backup.restore(document)
             assertEquals(1, database.getGzclpDao().program()!!.nextWorkoutIndex)
             assertEquals(next, database.getGzclpDao().progress("squat:T1")!!.recommendedGrams)
             assertEquals(4, database.getGzclpDao().progress("squat:T1")!!.targetSetsOverride)
             assertEquals(4, database.getGzclpDao().progress("squat:T1")!!.targetRepsOverride)
             assertEquals(before, repo.getSession(id))
+            assertEquals(syncState, database.getTrainingDataDao().syncState(id))
+            val staleWorkerTimestamp = syncState.updatedAtMillis
+            database.getTrainingDataDao().resetSyncStatesForReplay(staleWorkerTimestamp)
+            assertEquals(0, database.getTrainingDataDao().updateSyncStateIfCurrent(
+                id, syncState.revision, staleWorkerTimestamp, "PERSISTED", 1, 0,
+                staleWorkerTimestamp + 1, staleWorkerTimestamp + 1, null))
+            assertEquals("PENDING", database.getTrainingDataDao().syncState(id)!!.status)
+            assertTrue(database.getTrainingDataDao().syncState(id)!!.updatedAtMillis > staleWorkerTimestamp)
             assertEquals(1, database.getTrainingDataDao().currentBlock()!!.programId)
             assertEquals(1, database.getTrainingDataDao().readyPlan()!!.workoutIndex)
             assertTrue(database.getTrainingDataDao().eventsForSession(id).any { it.kind == "SESSION_COMPLETED" })

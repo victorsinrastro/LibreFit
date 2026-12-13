@@ -3,6 +3,7 @@ package org.librefit.db.repository
 
 import androidx.room.withTransaction
 import java.util.UUID
+import java.time.ZoneId
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.flow.Flow
@@ -423,7 +424,11 @@ class GzclpRepository @Inject constructor(
         require(workoutIndex == configured.nextWorkoutIndex) { "Expected workout ${configured.nextWorkoutIndex}" }
         val now = System.currentTimeMillis()
         val sessionId = dao.insertSession(GzclpSessionEntity(workoutIndex = workoutIndex,
-            startedAt = now, activeElapsedMillis = 0, activeSinceMillis = now))
+            startedAt = now, activeElapsedMillis = 0, activeSinceMillis = now,
+            timeZoneId = ZoneId.systemDefault().id.takeIf {
+                it == "UTC" || (it.contains('/') && it in ZoneId.getAvailableZoneIds())
+            },
+            syncId = UUID.randomUUID().toString()))
         ledger.record("SESSION_STARTED", "gzclp_sessions", sessionId.toString(), sessionId, before = null)
         val plan = trainingData.readyPlan()?.takeIf { it.workoutIndex == workoutIndex }
             ?: createReadyPlan(workoutIndex)

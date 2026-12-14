@@ -480,8 +480,8 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
     var tool by remember { mutableStateOf("") }
     var selectedMeasurementId by rememberSaveable { mutableStateOf("") }
     var measurementValue by rememberSaveable { mutableStateOf("") }
-    var plateTarget by remember { mutableLongStateOf(-1L) }
-    var focusedLoad by remember(nextSet?.id) { mutableStateOf(nextSet?.actualGrams) }
+    var showPlates by remember(nextSet?.id) { mutableStateOf(false) }
+    var focusedLoad by remember(nextSet?.id, nextSet?.actualGrams) { mutableStateOf(nextSet?.actualGrams) }
     var showWarmupReview by remember { mutableStateOf(false) }
     var showFinishReview by remember { mutableStateOf(false) }
     var showAbandon by remember { mutableStateOf(false) }
@@ -553,7 +553,8 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
             substitutionConfirm = ""; tool = ""
         }) { Text("Confirm change") } },
         dismissButton = { TextButton(onClick = { substitutionConfirm = "" }) { Text("Cancel") } })
-    if (plateTarget >= 0L) {
+    val plateTarget = focusedLoad?.takeIf { it >= 0L }
+    if (showPlates && plateTarget != null) {
         val inventory = program.plateInventory.split(',').mapNotNull { entry ->
             val parts = entry.split(':')
             val grams = parts.getOrNull(0)?.toLongOrNull()
@@ -561,7 +562,7 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
             if (grams != null && count != null) Plate(grams, count) else null
         }
         val loading = PlateCalculator.calculate(plateTarget, program.barGrams, inventory)
-        ModalBottomSheet(onDismissRequest = { plateTarget = -1 }) {
+        ModalBottomSheet(onDismissRequest = { showPlates = false }) {
             Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Load the bar", style = MaterialTheme.typography.headlineSmall)
                 Text("Target ${displayWeight(plateTarget, unit)} ${program.unit.lowercase()} · Bar ${displayWeight(program.barGrams, unit)} ${program.unit.lowercase()}")
@@ -569,7 +570,11 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
                 if (loading.perSide.isEmpty()) Text("Empty bar")
                 loading.perSide.forEach { Text("${it.count} × ${displayWeight(it.grams, unit)} ${program.unit.lowercase()}") }
                 Text("Actual ${displayWeight(loading.actualGrams, unit)} ${program.unit.lowercase()}")
-                if (loading.differenceGrams != 0L) Text("Difference ${displayWeight(loading.differenceGrams, unit)} ${program.unit.lowercase()}")
+                val difference = displayWeight(loading.differenceGrams, unit)
+                if (difference != "0") {
+                    Text("The configured bar and plates can’t match the target. Showing the closest load.")
+                    Text("Difference $difference ${program.unit.lowercase()}")
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -817,8 +822,8 @@ private fun FocusedWorkout(details: GzclpSessionWithDetails, program: GzclpProgr
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { tool = "warmup" }) { Text("Warm up", maxLines = 1) }
                     if (nextSet != null && ExerciseAlternatives.equipmentFor(ex.exerciseId) == "Barbell")
-                        TextButton(onClick = { focusedLoad?.let { plateTarget = it } },
-                            enabled = focusedLoad != null) { Text("Plates", maxLines = 1) }
+                        TextButton(onClick = { showPlates = true },
+                            enabled = plateTarget != null) { Text("Plates", maxLines = 1) }
                     TextButton(onClick = { tool = "notes" }) { Text("Notes", maxLines = 1) }
                     TextButton(onClick = { tool = "options" }) { Text("More", maxLines = 1) }
                 }
@@ -899,6 +904,9 @@ private fun CompactCompletedSet(label: String, set: GzclpSetEntity, unit: Weight
     }
 }
 
+private fun focusedWeightGrams(input: String, unit: WeightUnit): Long? =
+    input.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }?.let { GzclpWeights.toGrams(it, unit) }
+
 @Composable
 internal fun FocusedSetRow(set: GzclpSetEntity, label: String, unit: WeightUnit,
     onSave: (GzclpSetEntity) -> Unit, onWeightChanged: (Long?) -> Unit,
@@ -924,7 +932,7 @@ internal fun FocusedSetRow(set: GzclpSetEntity, label: String, unit: WeightUnit,
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(weight, {
                     weight = it
-                    val grams = it.toDoubleOrNull()?.let { load -> GzclpWeights.toGrams(load, unit) }
+                    val grams = focusedWeightGrams(it, unit)
                     onWeightChanged(grams)
                     if (set.warmup && grams != null) onSave(set.copy(actualGrams = grams))
                 }, label = { Text(unit.name.lowercase()) },
@@ -943,16 +951,17 @@ internal fun FocusedSetRow(set: GzclpSetEntity, label: String, unit: WeightUnit,
                 modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = { edit = true }) { Text("Edit") }
         }
+        val validGrams = focusedWeightGrams(weight, unit)
         Button(onClick = {
-            if (!saving) {
+            if (!saving && validGrams != null) {
                 saving = true
                 onSave(set.copy(completed = true,
                     actualReps = reps.toIntOrNull()?.coerceAtLeast(0) ?: set.targetReps,
-                    actualGrams = weight.toDoubleOrNull()?.let { GzclpWeights.toGrams(it, unit) } ?: set.actualGrams,
+                    actualGrams = validGrams,
                     rir = rir, completedAtMillis = System.currentTimeMillis()))
                 onComplete()
             }
-        }, enabled = !saving && reps.toIntOrNull() != null && weight.toDoubleOrNull() != null,
+        }, enabled = !saving && reps.toIntOrNull() != null && validGrams != null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).semantics {
                 contentDescription = "Complete $label: $weight ${unit.name.lowercase()} for $reps reps"
             }) { Text("Complete set") }
